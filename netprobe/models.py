@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 APP_NAME = "Network Continuity Probe"
 ORGANIZATION = "Isora Cloud Group"
 AUTHOR = "Sandra Gabriela Puerto Torres"
@@ -32,11 +32,11 @@ LATENCY_HIGH_MS = 250.0
 
 # Frequencies (Hz) and durations (ms). frequency_hz == 0 indicates a silent gap.
 TONES: dict[str, list[tuple[int, int]]] = {
-    "INTERNET_DOWN": [(880, 120), (0, 80), (622, 160), (0, 900)],
-    "INTERNET_RECOVERED": [(523, 100), (0, 60), (784, 180), (0, 1200)],
-    "CONTINUITY_PULSE": [(880, 120), (0, 80), (622, 160), (0, 900)],
-    "SITE_DOWN": [(1200, 130), (0, 60), (1200, 130)],
-    "SITE_RECOVERED": [(900, 140), (0, 40), (1200, 180)],
+    "INTERNET_DOWN": [(880, 120), (0, 80), (622, 160), (0, 450)],
+    "INTERNET_RECOVERED": [(523, 100), (0, 60), (784, 180), (0, 600)],
+    "CONTINUITY_PULSE": [(880, 120), (0, 80), (622, 160), (0, 450)],
+    "SITE_DOWN": [(440, 90), (0, 50), (330, 110), (0, 400)],
+    "SITE_RECOVERED": [(587, 100), (0, 50), (880, 140)],
     "DNS_FAILURE": [(660, 160), (0, 40), (550, 180)],
     "DNS_RECOVERED": [(550, 110), (0, 30), (660, 150)],
 }
@@ -129,6 +129,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "iface_col_metric": "Metric",
         "iface_default_label": "Default(OS)",
         "menu_add_title": "Add Custom Site",
+        "menu_edit_title": "Modify Custom Site",
+        "menu_edit_ref_title": "Modify Reference Target",
+        "menu_edit_dns_title": "Modify DNS Monitoring",
+        "menu_edit_pick_title": "Select Site to Modify",
+        "menu_edit_ref_pick_title": "Modify Reference Targets / DNS",
         "menu_remove_title": "Remove Custom Site",
         "menu_back_help": "[Enter] Confirm  [Esc] Back",
         "iface_none_found": "No active non-loopback IPv4 interfaces detected.",
@@ -153,8 +158,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "prompt_remove": "Remove site [{choices}]\nEnter site number (Enter=confirm, Esc=cancel): {buf}_",
         "msg_cancelled": "Cancelled.",
         "msg_no_sites": "No custom sites to remove.",
+        "msg_no_sites_edit": "No custom sites to modify.",
         "msg_invalid_number": "Enter a valid number.",
         "msg_site_added": "Added '{name}' ({host}:{port}).",
+        "msg_site_updated": "Updated '{name}' ({host}:{port}).",
+        "msg_dns_updated": "DNS settings updated.",
         "msg_site_exists": "{host}:{port} is already in the list.",
         "msg_site_removed": "Removed '{name}' ({host}:{port}).",
         "msg_invalid_index": "Invalid site number.",
@@ -235,6 +243,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "iface_col_metric": "Métrica",
         "iface_default_label": "Defecto(SO)",
         "menu_add_title": "Agregar sitio personalizado",
+        "menu_edit_title": "Modificar sitio personalizado",
+        "menu_edit_ref_title": "Modificar objetivo de referencia",
+        "menu_edit_dns_title": "Modificar monitoreo DNS",
+        "menu_edit_pick_title": "Seleccionar sitio a modificar",
+        "menu_edit_ref_pick_title": "Modificar Referencias / DNS",
         "menu_remove_title": "Eliminar sitio personalizado",
         "menu_back_help": "[Enter] Confirmar  [Esc] Volver",
         "iface_none_found": "No se detectaron interfaces IPv4 activas.",
@@ -259,8 +272,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "prompt_remove": "Eliminar sitio [{choices}]\nIngresa el número del sitio (Enter=confirmar, Esc=cancelar): {buf}_",
         "msg_cancelled": "Cancelado.",
         "msg_no_sites": "No hay sitios propios para eliminar.",
+        "msg_no_sites_edit": "No hay sitios propios para modificar.",
         "msg_invalid_number": "Ingresa un número válido.",
         "msg_site_added": "Agregado '{name}' ({host}:{port}).",
+        "msg_site_updated": "Actualizado '{name}' ({host}:{port}).",
+        "msg_dns_updated": "Configuración DNS actualizada.",
         "msg_site_exists": "{host}:{port} ya está en la lista.",
         "msg_site_removed": "Eliminado '{name}' ({host}:{port}).",
         "msg_invalid_index": "Número de sitio inválido.",
@@ -381,6 +397,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "continuity_pulse_s": 5,
     "check_dns_resolution": True,
     "dns_test_hostname": "google.com",
+    "dns_server": "",
     "detect_gateway": False,
     "language": "auto",
     "interfaces": [],

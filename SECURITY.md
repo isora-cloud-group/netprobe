@@ -3,7 +3,7 @@
 - **Repository:** `isora-cloud-group/netprobe`
 - **Security Operations:** `security@isora.com.co`
 - **General Contact:** `contact@isora.com.co`
-- **Revision:** `1.1.0`
+- **Revision:** `1.2.0`
 - **Status:** Active
 
 ---
@@ -12,7 +12,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `1.1.x` | :white_check_mark: |
+| `1.2.x` | :white_check_mark: |
+| `1.1.x` | :x: |
 | `1.0.x` | :x: |
 
 ---

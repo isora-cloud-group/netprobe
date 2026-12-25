@@ -18,7 +18,7 @@ else:
     import tty
 
 from netprobe.core.engine import ContinuityMonitor
-from netprobe.models import LANGUAGE_LABELS, UIState, parse_host_port, tr, validate_host
+from netprobe.models import LANGUAGE_LABELS, UIState, parse_host_port, tr, validate_host, validate_port
 from netprobe.tui.theme import THEME_ACCENT, THEME_ERR, THEME_MUTED, THEME_OK, THEME_WARN
 from netprobe.tui.widgets import build_view, render_shell
 
@@ -189,7 +189,141 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
             ui.mode = "normal"
         return False
 
-    if ui.mode in ("add_host", "add_name"):
+    if ui.mode == "edit_pick":
+        sites = monitor.get_snapshot()["custom_sites"]
+        if not sites:
+            ui.mode = "normal"
+            return False
+        pick_cursor = int(getattr(ui, "edit_pick_cursor", 0))
+        if key == "\x1b":
+            ui.mode = "normal"
+            _set_toast(ui, tr(lang, "msg_cancelled"), THEME_MUTED)
+            return False
+        if key == "UP" or key.lower() == "k":
+            setattr(ui, "edit_pick_cursor", (pick_cursor - 1) % len(sites))
+            return False
+        if key == "DOWN" or key.lower() == "j":
+            setattr(ui, "edit_pick_cursor", (pick_cursor + 1) % len(sites))
+            return False
+        if key in ("\r", "\n"):
+            chosen = sites[pick_cursor]
+            setattr(ui, "edit_index", pick_cursor)
+            setattr(ui, "add_cursor", 0)
+            setattr(ui, "add_host", chosen.host)
+            setattr(ui, "add_port", str(chosen.port))
+            setattr(ui, "add_name", chosen.name)
+            setattr(ui, "add_method", chosen.method)
+            setattr(ui, "add_mute", chosen.mute_when_internet_down)
+            setattr(ui, "add_error", "")
+            ui.mode = "edit_site"
+            return False
+        if key.isdigit() and 1 <= int(key) <= len(sites):
+            idx = int(key) - 1
+            chosen = sites[idx]
+            setattr(ui, "edit_index", idx)
+            setattr(ui, "add_cursor", 0)
+            setattr(ui, "add_host", chosen.host)
+            setattr(ui, "add_port", str(chosen.port))
+            setattr(ui, "add_name", chosen.name)
+            setattr(ui, "add_method", chosen.method)
+            setattr(ui, "add_mute", chosen.mute_when_internet_down)
+            setattr(ui, "add_error", "")
+            ui.mode = "edit_site"
+            return False
+        return False
+
+    if ui.mode == "edit_ref_pick":
+        refs = monitor.contexts[0].references
+        total_items = 1 + len(refs)
+        pick_cursor = int(getattr(ui, "ref_pick_cursor", 0))
+        if key == "\x1b":
+            ui.mode = "normal"
+            _set_toast(ui, tr(lang, "msg_cancelled"), THEME_MUTED)
+            return False
+        if key == "UP" or key.lower() == "k":
+            setattr(ui, "ref_pick_cursor", (pick_cursor - 1) % total_items)
+            return False
+        if key == "DOWN" or key.lower() == "j":
+            setattr(ui, "ref_pick_cursor", (pick_cursor + 1) % total_items)
+            return False
+        chosen_idx: int | None = None
+        if key in ("\r", "\n"):
+            chosen_idx = pick_cursor
+        elif key.isdigit() and 1 <= int(key) <= total_items:
+            chosen_idx = int(key) - 1
+        if chosen_idx is not None:
+            if chosen_idx == 0:
+                setattr(ui, "dns_cursor", 0)
+                setattr(ui, "dns_enabled", bool(monitor.config.get("check_dns_resolution", True)))
+                setattr(ui, "dns_domain", str(monitor.config.get("dns_test_hostname", "google.com")))
+                setattr(ui, "dns_server", str(monitor.config.get("dns_server", "")))
+                setattr(ui, "add_error", "")
+                ui.mode = "edit_dns"
+            else:
+                ref_idx = chosen_idx - 1
+                ref = refs[ref_idx]
+                setattr(ui, "edit_index", ref_idx)
+                setattr(ui, "add_cursor", 0)
+                setattr(ui, "add_host", ref.host)
+                setattr(ui, "add_port", str(ref.port))
+                setattr(ui, "add_name", ref.name)
+                setattr(ui, "add_method", ref.method)
+                setattr(ui, "add_error", "")
+                ui.mode = "edit_ref"
+        return False
+
+    if ui.mode == "edit_dns":
+        cursor = int(getattr(ui, "dns_cursor", 0))
+        if key == "\x1b":
+            ui.mode = "normal"
+            setattr(ui, "add_error", "")
+            _set_toast(ui, tr(lang, "msg_cancelled"), THEME_MUTED)
+            return False
+        if key in ("\t", "DOWN"):
+            setattr(ui, "dns_cursor", (cursor + 1) % 3)
+            setattr(ui, "add_error", "")
+            return False
+        if key == "UP":
+            setattr(ui, "dns_cursor", (cursor - 1) % 3)
+            setattr(ui, "add_error", "")
+            return False
+        if cursor == 0 and key in (" ", "LEFT", "RIGHT"):
+            setattr(ui, "dns_enabled", not bool(getattr(ui, "dns_enabled", True)))
+            setattr(ui, "add_error", "")
+            return False
+        if key in ("\r", "\n"):
+            enabled = bool(getattr(ui, "dns_enabled", True))
+            domain_raw = str(getattr(ui, "dns_domain", "")).strip()
+            server_raw = str(getattr(ui, "dns_server", "")).strip()
+            ok, msg = monitor.update_dns_settings(enabled, domain_raw, server_raw)
+            if not ok:
+                setattr(ui, "add_error", msg)
+                return False
+            ui.mode = "normal"
+            setattr(ui, "add_error", "")
+            _set_toast(ui, msg, THEME_OK)
+            return False
+        if key in ("\x08", "\x7f"):
+            if cursor == 1:
+                setattr(ui, "dns_domain", str(getattr(ui, "dns_domain", ""))[:-1])
+                setattr(ui, "add_error", "")
+            elif cursor == 2:
+                setattr(ui, "dns_server", str(getattr(ui, "dns_server", ""))[:-1])
+                setattr(ui, "add_error", "")
+            return False
+        if len(key) == 1 and key.isprintable() and key != " ":
+            if cursor == 1:
+                setattr(ui, "dns_domain", str(getattr(ui, "dns_domain", "")) + key)
+                setattr(ui, "add_error", "")
+            elif cursor == 2:
+                setattr(ui, "dns_server", str(getattr(ui, "dns_server", "")) + key)
+                setattr(ui, "add_error", "")
+        return False
+
+    if ui.mode in ("add_host", "add_name", "edit_site", "edit_ref"):
+        is_ref = ui.mode == "edit_ref"
+        is_edit = ui.mode in ("edit_site", "edit_ref")
+        num_fields = 4 if is_ref else 5
         cursor = int(getattr(ui, "add_cursor", 0))
         if key == "\x1b":
             ui.mode, ui.buffer = "normal", ""
@@ -197,50 +331,76 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
             _set_toast(ui, tr(lang, "msg_cancelled"), THEME_MUTED)
             return False
         if key in ("\t", "DOWN"):
-            cursor = (cursor + 1) % 4
+            cursor = (cursor + 1) % num_fields
             setattr(ui, "add_cursor", cursor)
             setattr(ui, "add_error", "")
-            ui.mode = "add_name" if cursor == 1 else "add_host"
+            if not is_edit:
+                ui.mode = "add_name" if cursor == 2 else "add_host"
             return False
         if key == "UP":
-            cursor = (cursor - 1) % 4
+            cursor = (cursor - 1) % num_fields
             setattr(ui, "add_cursor", cursor)
             setattr(ui, "add_error", "")
-            ui.mode = "add_name" if cursor == 1 else "add_host"
+            if not is_edit:
+                ui.mode = "add_name" if cursor == 2 else "add_host"
             return False
-        if cursor == 2 and key in (" ", "LEFT", "RIGHT"):
+        if cursor == 3 and key in (" ", "LEFT", "RIGHT"):
             cur_m = str(getattr(ui, "add_method", "tcp"))
             setattr(ui, "add_method", "icmp" if cur_m == "tcp" else "tcp")
             setattr(ui, "add_error", "")
             return False
-        if cursor == 3 and key in (" ", "LEFT", "RIGHT"):
+        if (not is_ref) and cursor == 4 and key in (" ", "LEFT", "RIGHT"):
             setattr(ui, "add_mute", not bool(getattr(ui, "add_mute", True)))
             setattr(ui, "add_error", "")
             return False
         if key in ("\r", "\n"):
             host_raw = str(getattr(ui, "add_host", "")).strip()
+            port_raw = str(getattr(ui, "add_port", "443")).strip()
             name_raw = str(getattr(ui, "add_name", "")).strip()
             method_val = str(getattr(ui, "add_method", "tcp")).lower()
             mute_val = bool(getattr(ui, "add_mute", True))
             try:
-                if method_val == "icmp":
-                    if not validate_host(host_raw):
-                        raise ValueError(f"Invalid host: '{host_raw}'." if lang == "en" else f"Host inválido: '{host_raw}'.")
-                    host, port = host_raw, 443
+                if not validate_host(host_raw):
+                    # Backwards compatibility if user pasted host:port into Host/IP
+                    host, parsed_port = parse_host_port(host_raw, default_port=443)
+                    if not port_raw or port_raw == "443":
+                        port_raw = str(parsed_port)
                 else:
-                    host, port = parse_host_port(host_raw, default_port=443)
+                    host = host_raw
+                if method_val == "icmp":
+                    port = 443
+                else:
+                    if not port_raw.isdigit() or not validate_port(int(port_raw)):
+                        raise ValueError(
+                            f"Invalid port: '{port_raw}' (1-65535)."
+                            if lang == "en"
+                            else f"Puerto inválido: '{port_raw}' (1-65535)."
+                        )
+                    port = int(port_raw)
             except ValueError as exc:
                 setattr(ui, "add_error", str(exc))
-                setattr(ui, "add_cursor", 0)
-                ui.mode = "add_host"
+                setattr(ui, "add_cursor", 0 if not validate_host(host_raw) else 1)
+                if not is_edit:
+                    ui.mode = "add_host"
                 return False
-            if cursor == 0 and not name_raw:
+            if (not is_edit) and cursor == 0 and not name_raw:
                 ui.pending_host, ui.pending_port = host, port
-                setattr(ui, "add_cursor", 1)
+                setattr(ui, "add_cursor", 2)
                 setattr(ui, "add_error", "")
                 ui.mode = "add_name"
                 return False
-            ok, msg = monitor.add_site(host, port, name_raw, method=method_val, mute_when_internet_down=mute_val)
+            if is_ref:
+                edit_idx = int(getattr(ui, "edit_index", 0))
+                ok, msg = monitor.update_reference(edit_idx, host, port, name_raw, method=method_val)
+            elif is_edit:
+                edit_idx = int(getattr(ui, "edit_index", 0))
+                ok, msg = monitor.update_site(
+                    edit_idx, host, port, name_raw, method=method_val, mute_when_internet_down=mute_val
+                )
+            else:
+                ok, msg = monitor.add_site(
+                    host, port, name_raw, method=method_val, mute_when_internet_down=mute_val
+                )
             if not ok:
                 setattr(ui, "add_error", msg)
                 return False
@@ -253,6 +413,9 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
                 setattr(ui, "add_host", str(getattr(ui, "add_host", ""))[:-1])
                 setattr(ui, "add_error", "")
             elif cursor == 1:
+                setattr(ui, "add_port", str(getattr(ui, "add_port", ""))[:-1])
+                setattr(ui, "add_error", "")
+            elif cursor == 2:
                 setattr(ui, "add_name", str(getattr(ui, "add_name", ""))[:-1])
                 setattr(ui, "add_error", "")
             return False
@@ -260,7 +423,12 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
             if cursor == 0 and key != " ":
                 setattr(ui, "add_host", str(getattr(ui, "add_host", "")) + key)
                 setattr(ui, "add_error", "")
-            elif cursor == 1:
+            elif cursor == 1 and key.isdigit():
+                cur_p = str(getattr(ui, "add_port", ""))
+                if len(cur_p) < 5:
+                    setattr(ui, "add_port", cur_p + key)
+                    setattr(ui, "add_error", "")
+            elif cursor == 2:
                 setattr(ui, "add_name", str(getattr(ui, "add_name", "")) + key)
                 setattr(ui, "add_error", "")
         return False
@@ -296,10 +464,22 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
         ui.mode, ui.buffer = "add_host", ""
         setattr(ui, "add_cursor", 0)
         setattr(ui, "add_host", "")
+        setattr(ui, "add_port", "443")
         setattr(ui, "add_name", "")
         setattr(ui, "add_method", "tcp")
         setattr(ui, "add_mute", True)
         setattr(ui, "add_error", "")
+        _set_toast(ui, "")
+    elif cmd == "e":
+        if not monitor.get_snapshot()["custom_sites"]:
+            _set_toast(ui, tr(lang, "msg_no_sites_edit"), THEME_WARN)
+        else:
+            setattr(ui, "edit_pick_cursor", 0)
+            ui.mode, ui.buffer = "edit_pick", ""
+            _set_toast(ui, "")
+    elif cmd == "r":
+        setattr(ui, "ref_pick_cursor", 0)
+        ui.mode, ui.buffer = "edit_ref_pick", ""
         _set_toast(ui, "")
     elif cmd == "d":
         if not monitor.get_snapshot()["custom_sites"]:
@@ -365,8 +545,25 @@ def run_tui(monitor: ContinuityMonitor) -> None:
     key_reader.start()
 
     def _frame() -> object:
+        snap = monitor.get_snapshot()
+        has_outage = bool(
+            snap.get("internet_status") == "DOWN"
+            or snap.get("dns_alert")
+            or any(
+                s.status == "DOWN"
+                and not (ic.get("internet_status") == "DOWN" and s.mute_when_internet_down)
+                for ic in snap.get("interfaces", [])
+                for s in ic.get("custom_sites", [])
+            )
+        )
+        was_outage = bool(getattr(ui, "_was_outage", False))
+        if has_outage:
+            setattr(ui, "recovery_banner_until", 0.0)
+        elif was_outage and snap.get("visual_mode"):
+            setattr(ui, "recovery_banner_until", time.monotonic() + 3.5)
+        setattr(ui, "_was_outage", has_outage)
         return render_shell(
-            build_view(monitor.get_snapshot(), ui, console_size=console.size),
+            build_view(snap, ui, console_size=console.size),
             console_size=console.size,
         )
 

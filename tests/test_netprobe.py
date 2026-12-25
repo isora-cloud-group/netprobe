@@ -399,6 +399,78 @@ def test_key_commands_and_config_persistence(tmp_path: Path) -> None:
     assert np.handle_keypress("q", mon, ui) is True
 
 
+def test_modify_site_and_separate_host_port_form(tmp_path: Path) -> None:
+    mon, _audio, _clock, cfg_path, _log = _make_env(
+        tmp_path, lambda _h, _p, _m, _t: np.CheckResult("OPEN", 5.0)
+    )
+    ui = np.UIState()
+
+    # Pressing E with no custom sites stays in normal mode with warning toast.
+    assert np.handle_keypress("e", mon, ui) is False
+    assert ui.mode == "normal"
+    assert ui.message
+
+    # Add site using separated Host/IP and Port fields: Host=10.10.10.50, Port=8443, Name=BillingAPI.
+    assert np.handle_keypress("a", mon, ui) is False
+    for ch in "10.10.10.50":
+        assert np.handle_keypress(ch, mon, ui) is False
+    assert np.handle_keypress("\t", mon, ui) is False  # Port field (pre-filled "443")
+    for _ in range(3):
+        assert np.handle_keypress("\x08", mon, ui) is False
+    for ch in "8443":
+        assert np.handle_keypress(ch, mon, ui) is False
+    assert np.handle_keypress("\t", mon, ui) is False  # Name field
+    for ch in "BillingAPI":
+        assert np.handle_keypress(ch, mon, ui) is False
+    assert np.handle_keypress("\r", mon, ui) is False
+    assert ui.mode == "normal"
+    assert len(mon.custom_sites) == 1
+    assert mon.custom_sites[0].host == "10.10.10.50"
+    assert mon.custom_sites[0].port == 8443
+    assert mon.custom_sites[0].name == "BillingAPI"
+
+    # Press E -> edit_pick -> Enter -> edit_site, render, then modify port, name, protocol, and mute.
+    assert np.handle_keypress("e", mon, ui) is False
+    assert ui.mode == "edit_pick"
+    c_100 = Console(width=100, height=30, force_terminal=False)
+    with c_100.capture() as cap_pick:
+        c_100.print(np.build_view(mon.get_snapshot(), ui, console_size=(100, 30)))
+    assert "Select Site to Modify" in cap_pick.get()
+
+    assert np.handle_keypress("\r", mon, ui) is False
+    assert ui.mode == "edit_site"
+    with c_100.capture() as cap_edit:
+        c_100.print(np.build_view(mon.get_snapshot(), ui, console_size=(100, 30)))
+    edit_out = cap_edit.get()
+    assert "Modify Custom Site" in edit_out
+    assert "Port:" in edit_out
+    assert "8443" in edit_out
+
+    # Update Port to 9090, switch Protocol to ICMP, uncheck Mute, and save.
+    assert np.handle_keypress("\t", mon, ui) is False  # cursor=1 (Port)
+    for _ in range(4):
+        assert np.handle_keypress("\x08", mon, ui) is False
+    for ch in "9090":
+        assert np.handle_keypress(ch, mon, ui) is False
+    assert np.handle_keypress("\t", mon, ui) is False  # cursor=2 (Name)
+    for _ in range(10):
+        assert np.handle_keypress("\x08", mon, ui) is False
+    for ch in "CoreGW":
+        assert np.handle_keypress(ch, mon, ui) is False
+    assert np.handle_keypress("\t", mon, ui) is False  # cursor=3 (Protocol)
+    assert np.handle_keypress(" ", mon, ui) is False   # ICMP
+    assert np.handle_keypress("\t", mon, ui) is False  # cursor=4 (Mute)
+    assert np.handle_keypress(" ", mon, ui) is False   # False
+    assert np.handle_keypress("\r", mon, ui) is False
+    assert ui.mode == "normal"
+
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert len(data["custom_sites"]) == 1
+    assert data["custom_sites"][0]["name"] == "CoreGW"
+    assert data["custom_sites"][0]["method"] == "icmp"
+    assert data["custom_sites"][0]["mute_when_internet_down"] is False
+
+
 def test_log_interrupted_recovery_and_rotation(tmp_path: Path) -> None:
     path = tmp_path / "outages.csv"
     path.write_text(
@@ -583,9 +655,9 @@ def test_audio_double_pulse_waveforms_and_smooth_fade() -> None:
     import wave
     from netprobe import audio as np_audio
 
-    assert np.TONES["INTERNET_DOWN"] == [(880, 120), (0, 80), (622, 160), (0, 900)]
-    assert np.TONES["CONTINUITY_PULSE"] == [(880, 120), (0, 80), (622, 160), (0, 900)]
-    assert np.TONES["INTERNET_RECOVERED"] == [(523, 100), (0, 60), (784, 180), (0, 1200)]
+    assert np.TONES["INTERNET_DOWN"] == [(880, 120), (0, 80), (622, 160), (0, 450)]
+    assert np.TONES["CONTINUITY_PULSE"] == [(880, 120), (0, 80), (622, 160), (0, 450)]
+    assert np.TONES["INTERNET_RECOVERED"] == [(523, 100), (0, 60), (784, 180), (0, 600)]
     assert np_audio.EVENT_WAVEFORMS["INTERNET_DOWN"] == "triangle"
     assert np_audio.EVENT_WAVEFORMS["INTERNET_RECOVERED"] == "sine"
 
@@ -605,7 +677,7 @@ def test_audio_double_pulse_waveforms_and_smooth_fade() -> None:
 
     seq_down = np_audio._generate_sequence_wav(np.TONES["INTERNET_DOWN"], waveform="triangle")
     with wave.open(io.BytesIO(seq_down), "rb") as wf:
-        expected_ms = 120 + 80 + 160 + 900
+        expected_ms = 120 + 80 + 160 + 450
         actual_ms = wf.getnframes() * 1000.0 / wf.getframerate()
         assert abs(actual_ms - expected_ms) < 2.0
 

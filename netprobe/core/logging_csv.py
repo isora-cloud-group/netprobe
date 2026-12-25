@@ -137,6 +137,17 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
         else:
             warnings.append(f"Field 'dns_test_hostname' invalid ({hostname!r}); using '{cfg['dns_test_hostname']}'.")
 
+    if "dns_server" in raw:
+        dns_srv = raw["dns_server"]
+        if isinstance(dns_srv, str):
+            cleaned_srv = dns_srv.strip()
+            if not cleaned_srv or validate_host(cleaned_srv):
+                cfg["dns_server"] = cleaned_srv
+            else:
+                warnings.append(f"Field 'dns_server' invalid ({dns_srv!r}); using OS/adapter default.")
+        else:
+            warnings.append(f"Field 'dns_server' invalid ({dns_srv!r}); using OS/adapter default.")
+
     if "internet_references" in raw:
         raw_refs = raw["internet_references"]
         if isinstance(raw_refs, list):

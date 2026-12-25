@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.1.0`)
+### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.2.0`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -46,21 +46,23 @@ flowchart LR
 
 | Key / Flag | Action |
 | :---: | :--- |
-| `A` | Open 4-field **Add Custom Site** form (`Host/IP`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`). |
+| `A` | Open 5-field **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`). |
+| `E` | **Edit Host** (`[E]`) — modify any custom site with separated `Host/IP` and `Port`. |
+| `R` | **Refs / DNS** (`[R]`) — customize WAN reference targets, DNS domain, and DNS server IP (`dns_server`). |
 | `D` | Delete a custom site from monitoring and `config.json`. |
 | `I` | Open vertical checkbox **Interface Selector** (`↑/↓`, `Space`, `A`, `W`, `0/D`). |
 | `B` | Toggle alarm mode between **Continuity** and **Events**. |
-| `M` / `V` | Mute audio (`M`) or toggle visual flash mode (`V`). |
+| `M` / `V` | Mute audio (`M`) or toggle solid header **Visual Alert** (`V`). |
 | `L` / `C` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), or exit cleanly (`Q`). |
 
 ### Synthesized Audio Signatures (16-bit PCM WAV, 10 ms Fade)
 
 | Event | Waveform & Pattern | Priority |
 | :--- | :--- | :---: |
-| `INTERNET_DOWN` / `CONTINUITY_PULSE` | Triangle wave: `880 Hz (120 ms)` → `80 ms` silence → `622 Hz (160 ms)` → `900 ms` silence | 1 (Highest) |
-| `INTERNET_RECOVERED` | Pure sine wave: `523 Hz (100 ms)` → `60 ms` silence → `784 Hz (180 ms)` → `1200 ms` silence | 1 (Highest) |
+| `INTERNET_DOWN` / `CONTINUITY_PULSE` | Triangle wave: `880 Hz (120 ms)` → `80 ms` silence → `622 Hz (160 ms)` → `450 ms` silence | 1 (Highest) |
+| `INTERNET_RECOVERED` | Pure sine wave: `523 Hz (100 ms)` → `60 ms` silence → `784 Hz (180 ms)` → `600 ms` silence | 1 (Highest) |
 | `DNS_FAILURE` / `DNS_RECOVERED` | Dual mid-tone cues (`660 / 550 Hz`) | 2 |
-| `SITE_DOWN` / `SITE_RECOVERED` | High-pitch cues (`1200 Hz` / `900 -> 1200 Hz`) | 3 |
+| `SITE_DOWN` / `SITE_RECOVERED` | Sine wave: `440 Hz (90 ms)` → `50 ms` → `330 Hz (110 ms)` → `400 ms` (rotates with `CONTINUITY_PULSE` on simultaneous outages) | 3 |
 
 ---
 

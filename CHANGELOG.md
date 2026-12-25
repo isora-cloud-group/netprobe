@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **Modify Site (`[E]`):** Edit existing custom sites via a dedicated picker and 5-field form (`ContinuityMonitor.update_site`).
+- **Separated `Host / IP` and `Port` fields** in both Add Site and Modify Site forms.
+- **Editable Reference Targets & Custom DNS (`[R]`):** Customize WAN reference targets (`update_reference`), DNS test domain, and explicit DNS server IP (`dns_server` via `update_dns_settings` and RFC 1035 queries), persisted in `config.json`.
+- **Rotating simultaneous outage audio:** Distinct sine-wave `SITE_DOWN` double-pulse (`440/330 Hz`) that alternates in rotation with `CONTINUITY_PULSE` when both base WAN/DNS and unmuted custom sites are down.
+
+### Changed
+- Stabilized header-only Visual Alert: solid non-blinking 3-line/2-line banner (`▲ ALERTA: CAÍDA DE RED DETECTADA` / `● CONEXIÓN RESTABLECIDA`) with zero layout jump and 3.5 s recovery hold.
+- Halved inter-repetition audio silence (`450 ms` on `INTERNET_DOWN`/`CONTINUITY_PULSE`, `600 ms` on `INTERNET_RECOVERED`, `400 ms` on `SITE_DOWN`).
+- Restored full descriptive hotkey labels in the 3×4 grid (`[A] Add Host`, `[E] Edit Host`, `[D] Delete Host`, `[M] Mute Audio`, `[V] Visual Alert`, `[R] Refs / DNS`).
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

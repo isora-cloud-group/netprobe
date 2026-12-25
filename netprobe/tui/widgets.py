@@ -72,30 +72,31 @@ def _section_rule(title: str, title_style: str = THEME_ACCENT) -> Rule:
 
 
 def _build_hotkeys_grid(lang: str) -> Table:
-    """Render a symmetric 3x3 hotkey grid with vertically aligned key columns."""
+    """Render a symmetric 3x4 hotkey grid with vertically aligned key columns."""
     if lang == "es":
         rows = [
-            (("[A]", "Agregar Sitio"), ("[B]", "Modo Alarma"), ("[V]", "Alerta Visual")),
-            (("[D]", "Eliminar Sitio"), ("[M]", "Silenciar Audio"), ("[I]", "Interfaces")),
-            (("[L]", "Idioma"), ("[C]", "Créditos"), ("[Q]", "Salir")),
+            (("[A]", "Agregar Host"), ("[B]", "Modo Alarma"), ("[I]", "Interfaces"), ("[Q]", "Salir")),
+            (("[E]", "Editar Host"), ("[M]", "Silenciar Audio"), ("[L]", "Idioma"), ("[R]", "Refs / DNS")),
+            (("[D]", "Eliminar Host"), ("[V]", "Alerta Visual"), ("[C]", "Créditos"), ("", "")),
         ]
     else:
         rows = [
-            (("[A]", "Add Site"), ("[B]", "Alarm Mode"), ("[V]", "Visual Flash")),
-            (("[D]", "Delete Site"), ("[M]", "Mute Audio"), ("[I]", "Interfaces")),
-            (("[L]", "Language"), ("[C]", "Credits"), ("[Q]", "Quit")),
+            (("[A]", "Add Host"), ("[B]", "Alarm Mode"), ("[I]", "Interfaces"), ("[Q]", "Quit")),
+            (("[E]", "Edit Host"), ("[M]", "Mute Audio"), ("[L]", "Language"), ("[R]", "Refs / DNS")),
+            (("[D]", "Delete Host"), ("[V]", "Visual Alert"), ("[C]", "Credits"), ("", "")),
         ]
 
     grid = Table.grid(expand=True, padding=(0, 1))
-    for _ in range(3):
+    for _ in range(4):
         grid.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
 
     for row in rows:
         cells: list[Text] = []
         for key_lbl, desc in row:
             cell = Text(no_wrap=True, overflow="ellipsis")
-            cell.append(key_lbl, style=f"bold {THEME_ACCENT}")
-            cell.append(f" {desc}", style=THEME_MUTED)
+            if key_lbl:
+                cell.append(key_lbl, style=f"bold {THEME_ACCENT}")
+                cell.append(f" {desc}", style=THEME_MUTED)
             cells.append(cell)
         grid.add_row(*cells)
     return grid
@@ -309,26 +310,29 @@ def _build_credits_view(lang: str) -> Group:
     )
 
 
-def _build_add_site_form(ui: UIState, lang: str) -> Group:
-    """Render a clean 4-field vertical form for adding a custom monitored site."""
+def _build_site_form(ui: UIState, lang: str, is_edit: bool = False, is_ref: bool = False) -> Group:
+    """Render a clean vertical form (Host/IP, Port, Name, Protocol, [Mute]) for add/edit."""
     cursor = int(getattr(ui, "add_cursor", 0))
-    host_val = str(getattr(ui, "add_host", ui.buffer or ""))
+    host_val = str(getattr(ui, "add_host", ""))
+    port_val = str(getattr(ui, "add_port", "443"))
     name_val = str(getattr(ui, "add_name", ""))
     method_val = str(getattr(ui, "add_method", "tcp")).lower()
     mute_val = bool(getattr(ui, "add_mute", True))
     error_msg = str(getattr(ui, "add_error", ""))
 
     if lang == "es":
-        labels = ("Host / IP", "Nombre (alias)", "Protocolo", "Silenciar si cae Internet")
+        labels = ("Host / IP", "Puerto", "Nombre (alias)", "Protocolo", "Silenciar si cae Internet")
         opt_name_ph = "(opcional: usa el host)"
+        port_icmp_ph = "- (ICMP no usa puerto)"
         yes_no = "Sí" if mute_val else "No"
-        examples = "Ejemplos: 1.1.1.1 · erp.empresa.com:8443 · 192.168.10.5 (ICMP)"
+        examples = "Ejemplos: Host 1.1.1.1 + Puerto 443 · Host erp.empresa.com + Puerto 8443 · 192.168.10.5 (ICMP)"
         help_txt = "[Tab/↑↓] Mover  [Espacio] Alternar  [Enter] Guardar  [Esc] Cancelar"
     else:
-        labels = ("Host / IP", "Name (alias)", "Protocol", "Mute when Internet down")
+        labels = ("Host / IP", "Port", "Name (alias)", "Protocol", "Mute when Internet down")
         opt_name_ph = "(optional: uses host)"
+        port_icmp_ph = "- (ICMP uses no port)"
         yes_no = "Yes" if mute_val else "No"
-        examples = "Examples: 1.1.1.1 · app.company.com:8443 · 192.168.10.5 (ICMP)"
+        examples = "Examples: Host 1.1.1.1 + Port 443 · Host app.company.com + Port 8443 · 192.168.10.5 (ICMP)"
         help_txt = "[Tab/↑↓] Move  [Space] Toggle  [Enter] Save  [Esc] Cancel"
 
     form = Table.grid(expand=True, padding=(0, 1))
@@ -340,8 +344,19 @@ def _build_add_site_form(ui: UIState, lang: str) -> Group:
         style = f"bold {THEME_ACCENT}" if cursor == idx else THEME_MUTED
         return Text(f"{prefix}{labels[idx]}:", style=style)
 
-    host_txt = Text(f"{host_val}_" if cursor == 0 else (host_val or "-"), style=f"bold {THEME_ACCENT}" if cursor == 0 else (THEME_TEXT if host_val else THEME_MUTED))
-    if cursor == 1:
+    host_txt = Text(
+        f"{host_val}_" if cursor == 0 else (host_val or "-"),
+        style=f"bold {THEME_ACCENT}" if cursor == 0 else (THEME_TEXT if host_val else THEME_MUTED),
+    )
+
+    if method_val == "icmp":
+        port_txt = Text(port_icmp_ph, style=THEME_MUTED)
+    elif cursor == 1:
+        port_txt = Text(f"{port_val}_", style=f"bold {THEME_ACCENT}")
+    else:
+        port_txt = Text(port_val or "443", style=THEME_TEXT)
+
+    if cursor == 2:
         name_txt = Text(f"{name_val}_", style=f"bold {THEME_ACCENT}")
     elif name_val:
         name_txt = Text(name_val, style=THEME_TEXT)
@@ -353,18 +368,20 @@ def _build_add_site_form(ui: UIState, lang: str) -> Group:
     proto_txt.append("  ", style=THEME_MUTED)
     proto_txt.append("[ICMP]" if method_val == "icmp" else " ICMP ", style=f"bold {THEME_ACCENT}" if method_val == "icmp" else THEME_MUTED)
 
-    mute_box = "[x]" if mute_val else "[ ]"
-    mute_txt = Text()
-    mute_txt.append(f"{mute_box} ", style=f"bold {THEME_ACCENT}" if (mute_val or cursor == 3) else THEME_BORDER)
-    mute_txt.append(yes_no, style=THEME_TEXT if cursor == 3 else THEME_MUTED)
-
     form.add_row(_lbl(0), host_txt)
-    form.add_row(_lbl(1), name_txt)
-    form.add_row(_lbl(2), proto_txt)
-    form.add_row(_lbl(3), mute_txt)
+    form.add_row(_lbl(1), port_txt)
+    form.add_row(_lbl(2), name_txt)
+    form.add_row(_lbl(3), proto_txt)
+    if not is_ref:
+        mute_box = "[x]" if mute_val else "[ ]"
+        mute_txt = Text()
+        mute_txt.append(f"{mute_box} ", style=f"bold {THEME_ACCENT}" if (mute_val or cursor == 4) else THEME_BORDER)
+        mute_txt.append(yes_no, style=THEME_TEXT if cursor == 4 else THEME_MUTED)
+        form.add_row(_lbl(4), mute_txt)
 
+    title_key = "menu_edit_ref_title" if is_ref else ("menu_edit_title" if is_edit else "menu_add_title")
     items: list[Any] = [
-        _section_rule(tr(lang, "menu_add_title"), f"bold {THEME_ACCENT}"),
+        _section_rule(tr(lang, title_key), f"bold {THEME_ACCENT}"),
         form,
         Text(""),
         Text(f"  {examples}", style=THEME_MUTED, no_wrap=True, overflow="ellipsis"),
@@ -378,13 +395,163 @@ def _build_add_site_form(ui: UIState, lang: str) -> Group:
     return Group(*items)
 
 
+def _build_dns_form(ui: UIState, lang: str) -> Group:
+    """Render a clean 3-field vertical form for configuring DNS monitoring."""
+    cursor = int(getattr(ui, "dns_cursor", 0))
+    enabled = bool(getattr(ui, "dns_enabled", True))
+    domain_val = str(getattr(ui, "dns_domain", "google.com"))
+    server_val = str(getattr(ui, "dns_server", ""))
+    error_msg = str(getattr(ui, "add_error", ""))
+
+    if lang == "es":
+        labels = ("Habilitar chequeo DNS", "Dominio a resolver", "Servidor DNS (vacío = SO)")
+        yes_no = "Sí" if enabled else "No"
+        srv_ph = "(resolver del SO / adaptador)"
+        examples = "Ejemplos: Dominio intranet.empresa.local · Servidor DNS 10.0.0.53 (o vacío)"
+        help_txt = "[Tab/↑↓] Mover  [Espacio] Alternar  [Enter] Guardar  [Esc] Cancelar"
+    else:
+        labels = ("Enable DNS check", "Domain to resolve", "DNS Server (blank = OS)")
+        yes_no = "Yes" if enabled else "No"
+        srv_ph = "(OS / adapter resolver)"
+        examples = "Examples: Domain intranet.corp.local · DNS Server 10.0.0.53 (or blank)"
+        help_txt = "[Tab/↑↓] Move  [Space] Toggle  [Enter] Save  [Esc] Cancel"
+
+    form = Table.grid(expand=True, padding=(0, 1))
+    form.add_column(no_wrap=True, width=28)
+    form.add_column(ratio=1, overflow="ellipsis")
+
+    def _lbl(idx: int) -> Text:
+        prefix = "> " if cursor == idx else "  "
+        style = f"bold {THEME_ACCENT}" if cursor == idx else THEME_MUTED
+        return Text(f"{prefix}{labels[idx]}:", style=style)
+
+    en_box = "[x]" if enabled else "[ ]"
+    en_txt = Text()
+    en_txt.append(f"{en_box} ", style=f"bold {THEME_ACCENT}" if (enabled or cursor == 0) else THEME_BORDER)
+    en_txt.append(yes_no, style=THEME_TEXT if cursor == 0 else THEME_MUTED)
+
+    dom_txt = Text(f"{domain_val}_" if cursor == 1 else (domain_val or "-"), style=f"bold {THEME_ACCENT}" if cursor == 1 else THEME_TEXT)
+    if cursor == 2:
+        srv_txt = Text(f"{server_val}_", style=f"bold {THEME_ACCENT}")
+    elif server_val:
+        srv_txt = Text(server_val, style=THEME_TEXT)
+    else:
+        srv_txt = Text(srv_ph, style=THEME_MUTED)
+
+    form.add_row(_lbl(0), en_txt)
+    form.add_row(_lbl(1), dom_txt)
+    form.add_row(_lbl(2), srv_txt)
+
+    items: list[Any] = [
+        _section_rule(tr(lang, "menu_edit_dns_title"), f"bold {THEME_ACCENT}"),
+        form,
+        Text(""),
+        Text(f"  {examples}", style=THEME_MUTED, no_wrap=True, overflow="ellipsis"),
+    ]
+    if error_msg:
+        items.append(Text(f"  [FAIL] {error_msg}", style=f"bold {THEME_ERR}", no_wrap=True, overflow="ellipsis"))
+    items.extend([
+        Rule(style=THEME_BORDER),
+        Text(help_txt, style=THEME_MUTED, no_wrap=True, overflow="ellipsis"),
+    ])
+    return Group(*items)
+
+
+def _build_ref_dns_picker(snap: dict[str, Any], ui: UIState, lang: str) -> Group:
+    """Render a vertical list to choose DNS or a Reference target to modify."""
+    pick_cursor = int(getattr(ui, "ref_pick_cursor", 0))
+    refs = snap["references"]
+    dns_obj = snap.get("dns")
+
+    site_table = Table(expand=True, box=None, padding=(0, 1), header_style=f"bold {THEME_MUTED}")
+    site_table.add_column("#", justify="right", no_wrap=True, width=5)
+    site_table.add_column(tr(lang, "col_group"), no_wrap=True, width=10)
+    site_table.add_column(tr(lang, "col_name"), overflow="fold")
+    site_table.add_column(tr(lang, "col_host"), no_wrap=True)
+
+    rows: list[tuple[str, str, str]] = []
+    if dns_obj is not None:
+        dns_lbl = dns_obj.name if dns_obj.name.startswith("DNS (") else tr(lang, "name_system_dns")
+        rows.append((tr(lang, "grp_dns"), dns_lbl, dns_obj.host))
+    else:
+        rows.append((tr(lang, "grp_dns"), tr(lang, "name_system_dns"), "OFF"))
+    for ref in refs:
+        dest = ref.host if ref.method == "icmp" else f"{ref.host}:{ref.port}"
+        rows.append((tr(lang, "grp_ref"), ref.name, dest))
+
+    for i, (grp, name, dest) in enumerate(rows):
+        focused = i == pick_cursor
+        prefix = ">" if focused else " "
+        site_table.add_row(
+            Text(f"{prefix} {i + 1}", style=f"bold {THEME_ACCENT}" if focused else THEME_MUTED),
+            Text(grp, style=THEME_MUTED),
+            Text(name, style=f"bold {THEME_ACCENT}" if focused else THEME_TEXT),
+            Text(dest, style=THEME_TEXT if focused else THEME_MUTED),
+        )
+
+    help_txt = "[↑/↓] Mover  [Enter] Modificar  [Esc] Volver" if lang == "es" else "[↑/↓] Move  [Enter] Modify  [Esc] Back"
+    return Group(
+        _section_rule(tr(lang, "menu_edit_ref_pick_title"), f"bold {THEME_ACCENT}"),
+        site_table,
+        Text(""),
+        Rule(style=THEME_BORDER),
+        Text(help_txt, style=THEME_MUTED),
+    )
+
+
+def _build_edit_picker(snap: dict[str, Any], ui: UIState, lang: str) -> Group:
+    """Render a vertical list to choose which custom site to modify."""
+    pick_cursor = int(getattr(ui, "edit_pick_cursor", 0))
+    site_table = Table(expand=True, box=None, padding=(0, 1), header_style=f"bold {THEME_MUTED}")
+    site_table.add_column("#", justify="right", no_wrap=True, width=5)
+    site_table.add_column(tr(lang, "col_name"), overflow="fold")
+    site_table.add_column(tr(lang, "col_host"), no_wrap=True)
+    site_table.add_column(tr(lang, "col_method"), no_wrap=True, width=6)
+
+    for i, site in enumerate(snap["custom_sites"]):
+        focused = i == pick_cursor
+        prefix = ">" if focused else " "
+        num_style = f"bold {THEME_ACCENT}" if focused else THEME_MUTED
+        name_style = f"bold {THEME_ACCENT}" if focused else THEME_TEXT
+        dest = site.host if site.method in ("icmp", "dns") else f"{site.host}:{site.port}"
+        site_table.add_row(
+            Text(f"{prefix} {i + 1}", style=num_style),
+            Text(site.name, style=name_style),
+            Text(dest, style=THEME_TEXT if focused else THEME_MUTED),
+            Text(site.method.upper(), style=THEME_MUTED),
+        )
+
+    help_txt = (
+        "[↑/↓] Mover  [Enter] Modificar  [Esc] Volver"
+        if lang == "es"
+        else "[↑/↓] Move  [Enter] Modify  [Esc] Back"
+    )
+    return Group(
+        _section_rule(tr(lang, "menu_edit_pick_title"), f"bold {THEME_ACCENT}"),
+        site_table,
+        Text(""),
+        Rule(style=THEME_BORDER),
+        Text(help_txt, style=THEME_MUTED),
+    )
+
+
 def _build_submenu_view(snap: dict[str, Any], ui: UIState, lang: str) -> Group:
     """Render a dedicated submenu view inside the persistent App Shell."""
     parts: list[Any] = []
     if ui.mode == "interfaces":
         parts.append(_build_interface_selector(ui, lang))
     elif ui.mode in ("add_host", "add_name"):
-        parts.append(_build_add_site_form(ui, lang))
+        parts.append(_build_site_form(ui, lang, is_edit=False))
+    elif ui.mode == "edit_pick":
+        parts.append(_build_edit_picker(snap, ui, lang))
+    elif ui.mode == "edit_site":
+        parts.append(_build_site_form(ui, lang, is_edit=True, is_ref=False))
+    elif ui.mode == "edit_ref_pick":
+        parts.append(_build_ref_dns_picker(snap, ui, lang))
+    elif ui.mode == "edit_ref":
+        parts.append(_build_site_form(ui, lang, is_edit=True, is_ref=True))
+    elif ui.mode == "edit_dns":
+        parts.append(_build_dns_form(ui, lang))
     elif ui.mode == "remove":
         site_table = Table(expand=True, box=None, padding=(0, 1), header_style=f"bold {THEME_MUTED}")
         site_table.add_column("#", justify="right", no_wrap=True, width=4)
@@ -415,6 +582,8 @@ def render_shell(
     body: Any,
     console_size: tuple[int, int] | None = None,
     bg_style: str = "",
+    flash_alert: str | None = None,
+    lang: str = "es",
 ) -> Panel:
     """Wrap any TUI view inside a persistent outer App Shell (centered header, body, 1-line footer)."""
     if getattr(body, "_is_netprobe_shell", False):
@@ -465,8 +634,25 @@ def render_shell(
     footer_line.append(" · ", style=THEME_MUTED)
     footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
 
+    if flash_alert in ("DOWN", "RECOVERY"):
+        is_down = flash_alert == "DOWN"
+        alert_bg = "bold white on red" if is_down else "bold white on green4"
+        if lang == "es":
+            alert_msg = "▲ ALERTA: CAÍDA DE RED DETECTADA" if is_down else "● CONEXIÓN RESTABLECIDA"
+        else:
+            alert_msg = "▲ ALERT: NETWORK OUTAGE DETECTED" if is_down else "● CONNECTION RESTORED"
+        alert_table = Table.grid(expand=True, padding=0)
+        alert_table.add_column(ratio=1, justify="center", no_wrap=True, overflow="ellipsis")
+        if show_icon:
+            alert_table.add_row(Text("", style=alert_bg))
+        alert_table.add_row(Text(alert_msg, style=alert_bg, justify="center", no_wrap=True, overflow="ellipsis"))
+        alert_table.add_row(Text("", style=alert_bg))
+        header_area: Any = alert_table
+    else:
+        header_area = Align.center(header_table)
+
     shell_content = Group(
-        Align.center(header_table),
+        header_area,
         Rule(style=THEME_BORDER),
         body,
         Rule(style=THEME_BORDER),
@@ -478,8 +664,7 @@ def render_shell(
         title=Text(f" [v{VERSION}] ", style=THEME_MUTED),
         title_align="right",
         box=ROUNDED,
-        style=bg_style,
-        border_style=f"bold {THEME_TEXT}" if bg_style else THEME_BORDER,
+        border_style=THEME_BORDER,
         padding=(0, 1),
         width=shell_width,
         expand=True,
@@ -495,11 +680,33 @@ def build_view(
 ) -> Panel:
     """Render the flat corporate Rich dashboard wrapped in the persistent App Shell."""
     lang = snap.get("language", "en")
-    flash = snap["flash"]
-    bg_style = "on red" if flash == "DOWN" else ("on green" if flash == "RECOVERY" else "")
+    flash: str | None = None
+    if snap.get("visual_mode"):
+        has_outage = bool(
+            snap.get("internet_status") == "DOWN"
+            or snap.get("dns_alert")
+            or any(
+                s.status == "DOWN"
+                and not (ic.get("internet_status") == "DOWN" and s.mute_when_internet_down)
+                for ic in snap.get("interfaces", [])
+                for s in ic.get("custom_sites", [])
+            )
+        )
+        if has_outage or snap.get("flash") == "DOWN":
+            flash = "DOWN"
+        elif (
+            time.monotonic() < float(getattr(ui, "recovery_banner_until", 0.0))
+            or snap.get("flash") == "RECOVERY"
+        ):
+            flash = "RECOVERY"
 
     if ui.mode != "normal":
-        return render_shell(_build_submenu_view(snap, ui, lang), console_size=console_size, bg_style=bg_style)
+        return render_shell(
+            _build_submenu_view(snap, ui, lang),
+            console_size=console_size,
+            flash_alert=flash,
+            lang=lang,
+        )
 
     height = int(console_size[1]) if console_size is not None else 30
 
@@ -613,7 +820,7 @@ def build_view(
     def _add_row(group_key: str, obj: TargetState) -> None:
         display_name = obj.name
         if obj.group == "dns":
-            display_name = tr(lang, "name_system_dns")
+            display_name = obj.name if obj.name.startswith("DNS (") else tr(lang, "name_system_dns")
         elif obj.group == "gateway":
             display_name = tr(lang, "name_local_gw")
         dest = obj.host if obj.method in ("icmp", "dns") else f"{obj.host}:{obj.port}"
@@ -717,7 +924,7 @@ def build_view(
     parts.append(status_row)
     parts.append(_build_hotkeys_grid(lang))
 
-    return render_shell(Group(*parts), console_size=console_size, bg_style=bg_style)
+    return render_shell(Group(*parts), console_size=console_size, flash_alert=flash, lang=lang)
 
 
 def print_once_view(monitor: ContinuityMonitor) -> None:

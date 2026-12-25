@@ -30,6 +30,8 @@ EVENT_WAVEFORMS: dict[str, str] = {
     "INTERNET_DOWN": "triangle",
     "CONTINUITY_PULSE": "triangle",
     "INTERNET_RECOVERED": "sine",
+    "SITE_DOWN": "sine",
+    "SITE_RECOVERED": "sine",
 }
 
 
@@ -201,6 +203,16 @@ class AudioEngine:
         if is_pulse and (not self._queue.empty() or self._playing.is_set()):
             return
         self._queue.put_nowait(event_name)
+
+    def enqueue_rotation(self, event_names: list[str], is_pulse: bool = True) -> None:
+        """Queue multiple tone sequences back-to-back for alternating base/site alerts."""
+        valid = [ev for ev in event_names if ev in TONES]
+        if not valid:
+            return
+        if is_pulse and (not self._queue.empty() or self._playing.is_set()):
+            return
+        for ev in valid:
+            self._queue.put_nowait(ev)
 
     def _loop(self) -> None:
         while True:

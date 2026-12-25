@@ -109,18 +109,25 @@ def check_icmp(host: str, timeout_s: float, iface: NetworkInterface | None = Non
         return CheckResult("NO_RESPONSE", None, "no response")
 
 
-def _query_dns_bound(hostname: str, timeout_s: float, iface: NetworkInterface) -> CheckResult:
-    """Send an RFC 1035 DNS A query bound directly to the given network interface."""
-    if not iface.connected or not iface.ipv4:
+def _query_dns_bound(
+    hostname: str,
+    timeout_s: float,
+    iface: NetworkInterface,
+    dns_server_override: str = "",
+) -> CheckResult:
+    """Send an RFC 1035 DNS A query using an explicit server or adapter-bound socket."""
+    bind_iface = iface.name != "default"
+    if bind_iface and (not iface.connected or not iface.ipv4):
         return CheckResult("NO_RESPONSE", None, "adapter disconnected")
-    dns_server = iface.dns_server if iface.dns_server else "1.1.1.1"
+    dns_server = dns_server_override.strip() or iface.dns_server or "1.1.1.1"
     txid, packet = _build_dns_query(hostname)
     start = time.perf_counter()
     truncated = False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
             udp_sock.settimeout(timeout_s)
-            _apply_socket_interface_binding(udp_sock, iface)
+            if bind_iface:
+                _apply_socket_interface_binding(udp_sock, iface)
             udp_sock.sendto(packet, (dns_server, 53))
             resp, _ = udp_sock.recvfrom(4096)
             if _is_valid_dns_response(txid, resp):
@@ -136,7 +143,8 @@ def _query_dns_bound(hostname: str, timeout_s: float, iface: NetworkInterface) -
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_sock:
                 tcp_sock.settimeout(tcp_timeout)
-                _apply_socket_interface_binding(tcp_sock, iface)
+                if bind_iface:
+                    _apply_socket_interface_binding(tcp_sock, iface)
                 tcp_sock.connect((dns_server, 53))
                 tcp_sock.sendall(struct.pack("!H", len(packet)) + packet)
                 hdr = tcp_sock.recv(2)
@@ -155,10 +163,21 @@ def _query_dns_bound(hostname: str, timeout_s: float, iface: NetworkInterface) -
     return CheckResult("NO_RESPONSE", None, "dns failure")
 
 
-def check_dns(hostname: str, timeout_s: float, iface: NetworkInterface | None = None) -> CheckResult:
-    """Resolve hostname via OS resolver (default) or interface-bound RFC 1035 query."""
-    if iface is not None and iface.name != "default":
-        return _query_dns_bound(hostname, timeout_s, iface)
+def check_dns(
+    hostname: str,
+    timeout_s: float,
+    iface: NetworkInterface | None = None,
+    dns_server: str = "",
+) -> CheckResult:
+    """Resolve hostname via OS resolver or explicit/adapter-bound RFC 1035 query."""
+    clean_server = dns_server.strip()
+    if clean_server or (iface is not None and iface.name != "default"):
+        return _query_dns_bound(
+            hostname,
+            timeout_s,
+            iface or NetworkInterface(name="default"),
+            dns_server_override=clean_server,
+        )
 
     box: dict[str, Any] = {"ok": False, "latency_ms": None}
     start = time.perf_counter()

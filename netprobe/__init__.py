@@ -73,6 +73,8 @@ from netprobe.models import (
     validate_port,
 )
 
+__version__ = VERSION
+
 _TUI_EXPORTS = frozenset({
     "SPARK_BLOCKS",
     "THEME_ACCENT",

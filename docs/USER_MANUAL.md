@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.1.0`)
+### Network Continuity Probe (`v1.2.0`)
 
 - **Component:** `netprobe` (CLI & Rich TUI Network Continuity Multimeter)
-- **Version:** `1.1.0`
+- **Version:** `1.2.0`
 - **License:** `Apache-2.0`
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
 - **AI Engineering:** Google Antigravity AI
@@ -63,6 +63,7 @@ On first run, `netprobe` creates `config.json` with safe defaults:
   "continuity_pulse_s": 5,
   "check_dns_resolution": true,
   "dns_test_hostname": "google.com",
+  "dns_server": "",
   "detect_gateway": false,
   "language": "auto",
   "interfaces": [],
@@ -85,10 +86,11 @@ Start the live dashboard:
 python -m netprobe
 ```
 
-- Press **`A`** to open the 4-field **Add Custom Site** form (`Host/IP`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`).
-- Press **`D`** to remove a custom site.
+- Press **`A`** to open the 5-field **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`).
+- Press **`E`** to **Edit Host** and **`D`** to remove a custom site.
+- Press **`R`** to edit **WAN Reference Targets** or **DNS settings** (domain and optional custom `dns_server` IP).
 - Press **`B`** to toggle between **Continuity** (periodic reminder pulse while down) and **Events** (transitions only).
-- Press **`M`** to mute audio, **`V`** to toggle visual flash, **`L`** to switch `EN`/`ES`, **`C`** for credits, and **`Q`** to quit.
+- Press **`M`** to mute audio, **`V`** to toggle the solid header **Visual Alert**, **`L`** to switch `EN`/`ES`, **`C`** for credits, and **`Q`** to quit.
 
 ---
 

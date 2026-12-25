@@ -95,6 +95,7 @@ class ContinuityMonitor:
 
         now = self._clock_fn()
         self._last_pulse_ts: float = now
+        self._pulse_rotation_idx: int = 0
         self._session_start_ts: float = now
         self._last_cycle_ts: float = now
         self.flash_type: str | None = None
@@ -119,8 +120,10 @@ class ContinuityMonitor:
             )
             for s in self.config["custom_sites"]
         ]
+        dns_srv = str(self.config.get("dns_server", "")).strip()
+        dns_label = f"DNS ({dns_srv})" if dns_srv else "System DNS"
         dns_obj = (
-            TargetState("System DNS", self.config["dns_test_hostname"], 53, "dns", "dns")
+            TargetState(dns_label, self.config["dns_test_hostname"], 53, "dns", "dns")
             if self.config.get("check_dns_resolution", True)
             else None
         )
@@ -245,6 +248,9 @@ class ContinuityMonitor:
         return pool.submit(self._checker_fn, obj.host, obj.port, obj.method, timeout_s)
 
     def _submit_dns(self, pool: ThreadPoolExecutor, obj: TargetState, iface: NetworkInterface, timeout_s: float) -> Any:
+        dns_srv = str(self.config.get("dns_server", "")).strip()
+        if dns_srv and self._dns_checker_fn is check_dns:
+            return pool.submit(self._dns_checker_fn, obj.host, timeout_s, iface, dns_srv)
         if self._dns_takes_iface:
             return pool.submit(self._dns_checker_fn, obj.host, timeout_s, iface)
         return pool.submit(self._dns_checker_fn, obj.host, timeout_s)
@@ -404,17 +410,19 @@ class ContinuityMonitor:
                     self.config["alarm_mode"] == "continuity"
                     and (now - self._last_pulse_ts) >= float(self.config["continuity_pulse_s"])
                 ):
-                    any_outage = any(
-                        c.internet_status == "DOWN"
-                        or c.dns_alert_active
-                        or any(
-                            s.status == "DOWN"
-                            and not (c.internet_status == "DOWN" and s.mute_when_internet_down)
-                            for s in c.custom_sites
-                        )
+                    base_outage = any(c.internet_status == "DOWN" or c.dns_alert_active for c in self.contexts)
+                    site_outage = any(
+                        s.status == "DOWN"
+                        and not (c.internet_status == "DOWN" and s.mute_when_internet_down)
                         for c in self.contexts
+                        for s in c.custom_sites
                     )
-                    if any_outage:
+                    if base_outage and site_outage:
+                        ev = "CONTINUITY_PULSE" if self._pulse_rotation_idx == 0 else "SITE_DOWN"
+                        self._pulse_rotation_idx = 1 - self._pulse_rotation_idx
+                        self.audio.enqueue(ev, is_pulse=True)
+                        self._last_pulse_ts = now
+                    elif base_outage or site_outage:
                         self.audio.enqueue("CONTINUITY_PULSE", is_pulse=True)
                         self._last_pulse_ts = now
 
@@ -463,6 +471,125 @@ class ContinuityMonitor:
             self._persist()
             lang = self.language
         return True, tr(lang, "msg_site_added", name=final_name, host=host, port=port)
+
+    def update_site(
+        self,
+        index: int,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+        mute_when_internet_down: bool = True,
+    ) -> tuple[bool, str]:
+        if not validate_host(host) or not validate_port(port):
+            return False, tr(self.language, "msg_invalid_host_port")
+        final_name = name.strip() or host
+        with self._lock:
+            if index < 0 or index >= len(self.contexts[0].custom_sites):
+                return False, tr(self.language, "msg_invalid_index")
+            if any(
+                i != index and s.host == host and s.port == port
+                for i, s in enumerate(self.contexts[0].custom_sites)
+            ):
+                return False, tr(self.language, "msg_site_exists", host=host, port=port)
+            for ctx in self.contexts:
+                if index < len(ctx.custom_sites):
+                    prev = ctx.custom_sites[index]
+                    changed_target = prev.host != host or prev.port != port or prev.method != method
+                    prev.name = final_name
+                    prev.host = host
+                    prev.port = port
+                    prev.method = method
+                    prev.mute_when_internet_down = mute_when_internet_down
+                    if changed_target:
+                        prev.status = "STARTING"
+                        prev.last_raw = ""
+                        prev.detail = "pending"
+                        prev.latency_ms = None
+                        prev.consecutive_failures = 0
+                        prev.consecutive_successes = 0
+                        prev.down_since = None
+            if index < len(self.config["custom_sites"]):
+                self.config["custom_sites"][index] = {
+                    "name": final_name,
+                    "host": host,
+                    "method": method,
+                    "port": port,
+                    "mute_when_internet_down": mute_when_internet_down,
+                }
+            self._persist()
+            lang = self.language
+        return True, tr(lang, "msg_site_updated", name=final_name, host=host, port=port)
+
+    def update_reference(
+        self,
+        index: int,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+    ) -> tuple[bool, str]:
+        if not validate_host(host) or not validate_port(port):
+            return False, tr(self.language, "msg_invalid_host_port")
+        final_name = name.strip() or host
+        with self._lock:
+            if index < 0 or index >= len(self.contexts[0].references):
+                return False, tr(self.language, "msg_invalid_index")
+            for ctx in self.contexts:
+                if index < len(ctx.references):
+                    prev = ctx.references[index]
+                    changed = prev.host != host or prev.port != port or prev.method != method
+                    prev.name = final_name
+                    prev.host = host
+                    prev.port = port
+                    prev.method = method
+                    if changed:
+                        prev.status = "STARTING"
+                        prev.last_raw = ""
+                        prev.detail = "pending"
+                        prev.latency_ms = None
+                        prev.consecutive_failures = 0
+                        prev.consecutive_successes = 0
+                        prev.down_since = None
+            if index < len(self.config["internet_references"]):
+                self.config["internet_references"][index] = {
+                    "name": final_name,
+                    "host": host,
+                    "method": method,
+                    "port": port,
+                }
+            self._persist()
+            lang = self.language
+        return True, tr(lang, "msg_site_updated", name=final_name, host=host, port=port)
+
+    def update_dns_settings(
+        self,
+        enabled: bool,
+        hostname: str,
+        dns_server: str = "",
+    ) -> tuple[bool, str]:
+        clean_host = hostname.strip()
+        clean_srv = dns_server.strip()
+        if enabled and not validate_host(clean_host):
+            return False, tr(self.language, "msg_invalid_host_port")
+        if clean_srv and not validate_host(clean_srv):
+            return False, tr(self.language, "msg_invalid_host_port")
+        with self._lock:
+            self.config["check_dns_resolution"] = bool(enabled)
+            if clean_host:
+                self.config["dns_test_hostname"] = clean_host
+            self.config["dns_server"] = clean_srv
+            dns_label = f"DNS ({clean_srv})" if clean_srv else "System DNS"
+            for ctx in self.contexts:
+                if enabled:
+                    ctx.dns_target = TargetState(dns_label, self.config["dns_test_hostname"], 53, "dns", "dns")
+                else:
+                    ctx.dns_target = None
+                ctx.dns_alert_active = False
+                ctx.dns_down_since = None
+            self._persist()
+            lang = self.language
+        return True, tr(lang, "msg_dns_updated")
 
     def remove_site(self, index: int) -> tuple[bool, str]:
         with self._lock:
