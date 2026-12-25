@@ -1,0 +1,203 @@
+"""Network probe implementations: TCP, ICMP, DNS, and gateway detection (zero rich imports)."""
+
+from __future__ import annotations
+
+import math
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+from netprobe.core.interfaces import _apply_socket_interface_binding, discover_network_interfaces
+from netprobe.models import CheckResult, NetworkInterface, validate_host
+
+def _build_dns_query(hostname: str) -> tuple[int, bytes]:
+    """Build a minimal RFC 1035 A-record DNS query packet."""
+    txid = int.from_bytes(os.urandom(2), "big")
+    pkt = bytearray(struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0))
+    for label in hostname.strip(".").split("."):
+        encoded = label.encode("ascii", "ignore")[:63]
+        if encoded:
+            pkt.append(len(encoded))
+            pkt.extend(encoded)
+    pkt.extend(b"\x00\x00\x01\x00\x01")
+    return txid, bytes(pkt)
+
+
+def _is_valid_dns_response(txid: int, resp: bytes) -> bool:
+    if len(resp) < 12:
+        return False
+    resp_id, flags, _qd, ancount = struct.unpack("!HHHH", resp[:8])
+    is_response = bool(flags & 0x8000)
+    rcode = flags & 0x000F
+    return resp_id == txid and is_response and rcode == 0 and ancount >= 1
+
+
+
+
+def check_tcp(host: str, port: int, timeout_s: float, iface: NetworkInterface | None = None) -> CheckResult:
+    """Open a TCP connection distinguishing OPEN, REFUSED, and NO_RESPONSE."""
+    start = time.perf_counter()
+    if iface is None or iface.name == "default":
+        try:
+            with socket.create_connection((host, port), timeout=timeout_s):
+                return CheckResult("OPEN", (time.perf_counter() - start) * 1000.0, "")
+        except ConnectionRefusedError:
+            return CheckResult("REFUSED", (time.perf_counter() - start) * 1000.0, "port closed")
+        except (TimeoutError, socket.timeout, OSError):
+            return CheckResult("NO_RESPONSE", None, "no response")
+
+    if not iface.connected or not iface.ipv4:
+        return CheckResult("NO_RESPONSE", None, "adapter disconnected")
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        target_ip = infos[0][4][0]
+    except OSError:
+        return CheckResult("NO_RESPONSE", None, "no response")
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout_s)
+    try:
+        _apply_socket_interface_binding(sock, iface)
+        sock.connect((target_ip, port))
+        return CheckResult("OPEN", (time.perf_counter() - start) * 1000.0, "")
+    except ConnectionRefusedError:
+        return CheckResult("REFUSED", (time.perf_counter() - start) * 1000.0, "port closed")
+    except (TimeoutError, socket.timeout, OSError):
+        return CheckResult("NO_RESPONSE", None, "no response")
+    finally:
+        sock.close()
+
+
+def check_icmp(host: str, timeout_s: float, iface: NetworkInterface | None = None) -> CheckResult:
+    """Invoke system ping using only its exit code (never shell=True)."""
+    if not validate_host(host):
+        return CheckResult("NO_RESPONSE", None, "invalid host")
+    if iface is not None and iface.name != "default":
+        if not iface.connected or not iface.ipv4:
+            return CheckResult("NO_RESPONSE", None, "adapter disconnected")
+    if sys.platform == "win32":
+        cmd = ["ping", "-n", "1", "-w", str(max(200, int(timeout_s * 1000)))]
+        if iface is not None and iface.name != "default" and iface.ipv4:
+            cmd.extend(["-S", iface.ipv4])
+        cmd.append(host)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        cmd = ["ping", "-c", "1", "-W", str(max(1, math.ceil(timeout_s)))]
+        if iface is not None and iface.name != "default" and iface.ipv4:
+            cmd.extend(["-I", iface.ipv4])
+        cmd.append(host)
+        flags = 0
+    start = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s + 1.0,
+            shell=False,
+            creationflags=flags,
+        )
+        latency_ms = (time.perf_counter() - start) * 1000.0
+        if proc.returncode == 0:
+            return CheckResult("OPEN", latency_ms, "")
+        return CheckResult("NO_RESPONSE", None, "no response")
+    except (subprocess.TimeoutExpired, OSError):
+        return CheckResult("NO_RESPONSE", None, "no response")
+
+
+def _query_dns_bound(hostname: str, timeout_s: float, iface: NetworkInterface) -> CheckResult:
+    """Send an RFC 1035 DNS A query bound directly to the given network interface."""
+    if not iface.connected or not iface.ipv4:
+        return CheckResult("NO_RESPONSE", None, "adapter disconnected")
+    dns_server = iface.dns_server if iface.dns_server else "1.1.1.1"
+    txid, packet = _build_dns_query(hostname)
+    start = time.perf_counter()
+    truncated = False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
+            udp_sock.settimeout(timeout_s)
+            _apply_socket_interface_binding(udp_sock, iface)
+            udp_sock.sendto(packet, (dns_server, 53))
+            resp, _ = udp_sock.recvfrom(4096)
+            if _is_valid_dns_response(txid, resp):
+                return CheckResult("OPEN", (time.perf_counter() - start) * 1000.0, "")
+            if len(resp) >= 12 and (resp[2] & 0x02):
+                truncated = True
+    except (TimeoutError, socket.timeout, OSError):
+        pass
+
+    remaining = timeout_s - (time.perf_counter() - start)
+    if truncated or remaining > 0.25:
+        tcp_timeout = max(0.25, remaining if remaining > 0 else timeout_s)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_sock:
+                tcp_sock.settimeout(tcp_timeout)
+                _apply_socket_interface_binding(tcp_sock, iface)
+                tcp_sock.connect((dns_server, 53))
+                tcp_sock.sendall(struct.pack("!H", len(packet)) + packet)
+                hdr = tcp_sock.recv(2)
+                if len(hdr) == 2:
+                    msg_len = struct.unpack("!H", hdr)[0]
+                    data = bytearray()
+                    while len(data) < msg_len:
+                        chunk = tcp_sock.recv(msg_len - len(data))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    if _is_valid_dns_response(txid, bytes(data)):
+                        return CheckResult("OPEN", (time.perf_counter() - start) * 1000.0, "")
+        except (TimeoutError, socket.timeout, OSError):
+            pass
+    return CheckResult("NO_RESPONSE", None, "dns failure")
+
+
+def check_dns(hostname: str, timeout_s: float, iface: NetworkInterface | None = None) -> CheckResult:
+    """Resolve hostname via OS resolver (default) or interface-bound RFC 1035 query."""
+    if iface is not None and iface.name != "default":
+        return _query_dns_bound(hostname, timeout_s, iface)
+
+    box: dict[str, Any] = {"ok": False, "latency_ms": None}
+    start = time.perf_counter()
+
+    def _resolve() -> None:
+        try:
+            socket.getaddrinfo(hostname, None)
+            box["ok"] = True
+            box["latency_ms"] = (time.perf_counter() - start) * 1000.0
+        except OSError:
+            box["ok"] = False
+
+    thread = threading.Thread(target=_resolve, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout_s)
+    if thread.is_alive() or not box["ok"]:
+        return CheckResult("NO_RESPONSE", None, "dns failure")
+    return CheckResult("OPEN", box["latency_ms"], "")
+
+
+def detect_default_gateway() -> str | None:
+    """Auto-detect the primary default IPv4 gateway on Windows or Linux."""
+    ifaces = discover_network_interfaces()
+    for iface in ifaces:
+        if iface.gateway:
+            return iface.gateway
+    return None
+
+
+def run_check(
+    host: str,
+    port: int,
+    method: str,
+    timeout_s: float,
+    iface: NetworkInterface | None = None,
+) -> CheckResult:
+    """Dispatch a single probe according to the configured method and optional adapter."""
+    if method == "icmp":
+        return check_icmp(host, timeout_s, iface=iface)
+    return check_tcp(host, port, timeout_s, iface=iface)
+
+

@@ -1,0 +1,568 @@
+"""Parallel continuity monitoring engine and debounce state machine (zero rich imports)."""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import queue
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from netprobe.audio import AudioEngine
+from netprobe.core.interfaces import discover_network_interfaces, resolve_configured_interfaces
+from netprobe.core.logging_csv import OutageLogger, save_config
+from netprobe.core.probes import check_dns, detect_default_gateway, run_check
+from netprobe.models import (
+    EVENT_PRIORITY,
+    FLASH_DURATION_S,
+    LATENCY_WARN_MS,
+    SUPPORTED_LANGUAGES,
+    CheckResult,
+    InterfaceContext,
+    NetworkInterface,
+    TargetState,
+    format_duration,
+    resolve_language,
+    tr,
+    validate_host,
+    validate_port,
+)
+from collections import deque
+
+def _accepts_extra_arg(fn: Callable[..., Any], positional_count: int) -> bool:
+    """Return True if fn accepts at least positional_count positional args (or *args)."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    count = 0
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            count += 1
+    return count >= positional_count
+
+
+
+
+class ContinuityMonitor:
+    """Coordinate simultaneous parallel probes across one or more network interfaces."""
+
+    def __init__(
+        self,
+        config: dict[str, Any],
+        config_path: Path,
+        logger: OutageLogger,
+        audio: AudioEngine,
+        initial_warnings: list[str] | None = None,
+        checker_fn: Callable[..., CheckResult] = run_check,
+        dns_checker_fn: Callable[..., CheckResult] = check_dns,
+        clock_fn: Callable[[], float] = time.monotonic,
+        now_fn: Callable[[], datetime] = datetime.now,
+        discover_fn: Callable[[], list[NetworkInterface]] = discover_network_interfaces,
+        on_update: Callable[[dict[str, Any]], None] | None = None,
+        event_queue: queue.Queue[dict[str, Any]] | None = None,
+    ) -> None:
+        self.config = config
+        self.config_path = config_path
+        self.logger = logger
+        self.audio = audio
+        self._checker_fn = checker_fn
+        self._dns_checker_fn = dns_checker_fn
+        self._checker_takes_iface = _accepts_extra_arg(checker_fn, 5)
+        self._dns_takes_iface = _accepts_extra_arg(dns_checker_fn, 3)
+        self._clock_fn = clock_fn
+        self._now_fn = now_fn
+        self._discover_fn = discover_fn
+        self._on_update = on_update
+        self._event_queue = event_queue
+        self._lock = threading.Lock()
+
+        self.language: str = resolve_language(config.get("language", "auto"))
+        self.warnings: list[str] = list(initial_warnings or [])
+        if logger.write_error:
+            self._add_warning(logger.write_error)
+
+        specs = list(config.get("interfaces", []))
+        discovered = self._discover_fn() if (self._uses_explicit_interfaces(specs) or config.get("detect_gateway", False)) else []
+        resolved = resolve_configured_interfaces(specs, discovered)
+        self.contexts: list[InterfaceContext] = [self._build_context(spec, iface) for spec, iface in resolved]
+
+        now = self._clock_fn()
+        self._last_pulse_ts: float = now
+        self._session_start_ts: float = now
+        self._last_cycle_ts: float = now
+        self.flash_type: str | None = None
+        self.flash_until_ts: float = 0.0
+        self._latency_history: deque[float | None] = deque(maxlen=60)
+        self._recent_events: deque[tuple[str, str, str]] = deque(maxlen=4)
+
+    @staticmethod
+    def _uses_explicit_interfaces(specs: list[str]) -> bool:
+        cleaned = [s.strip().lower() for s in specs if s.strip()]
+        return bool(cleaned) and cleaned != ["default"]
+
+    def _build_context(self, spec: str, iface: NetworkInterface) -> InterfaceContext:
+        refs = [
+            TargetState(r["name"], r["host"], r["port"], r["method"], "reference")
+            for r in self.config["internet_references"]
+        ]
+        sites = [
+            TargetState(
+                s["name"], s["host"], s["port"], s["method"], "custom",
+                mute_when_internet_down=s.get("mute_when_internet_down", True),
+            )
+            for s in self.config["custom_sites"]
+        ]
+        dns_obj = (
+            TargetState("System DNS", self.config["dns_test_hostname"], 53, "dns", "dns")
+            if self.config.get("check_dns_resolution", True)
+            else None
+        )
+        gw_ip = ""
+        if self.config.get("detect_gateway", False):
+            gw_ip = iface.gateway if iface.name != "default" else (detect_default_gateway() or "")
+        gw_obj = TargetState("Local Gateway", gw_ip, 0, "icmp", "gateway") if gw_ip else None
+        return InterfaceContext(
+            spec=spec, iface=iface, references=refs, custom_sites=sites,
+            dns_target=dns_obj, gateway_target=gw_obj,
+        )
+
+    # Backward-compatible properties for single-interface callers & unit tests.
+    @property
+    def references(self) -> list[TargetState]:
+        return self.contexts[0].references
+
+    @property
+    def custom_sites(self) -> list[TargetState]:
+        return self.contexts[0].custom_sites
+
+    @property
+    def dns_target(self) -> TargetState | None:
+        return self.contexts[0].dns_target
+
+    @property
+    def gateway_target(self) -> TargetState | None:
+        return self.contexts[0].gateway_target
+
+    @property
+    def internet_status(self) -> str:
+        return "DOWN" if any(c.internet_status == "DOWN" for c in self.contexts) else "UP"
+
+    @property
+    def internet_outages(self) -> int:
+        return sum(c.internet_outages for c in self.contexts)
+
+    @property
+    def dns_alert_active(self) -> bool:
+        return any(c.dns_alert_active for c in self.contexts)
+
+    @property
+    def last_outage_duration_s(self) -> float | None:
+        return self.contexts[0].last_outage_duration_s
+
+    @property
+    def last_reconnect_summary(self) -> str:
+        for ctx in self.contexts:
+            if ctx.last_reconnect_summary:
+                return ctx.last_reconnect_summary
+        return ""
+
+    def _add_warning(self, message: str) -> None:
+        if message and message not in self.warnings:
+            self.warnings.append(message)
+            if len(self.warnings) > 4:
+                self.warnings = self.warnings[-4:]
+
+    def _push_event(self, time_label: str, level: str, message: str) -> None:
+        self._recent_events.append((time_label, level, message))
+
+    def enable_visual_fallback(self) -> None:
+        with self._lock:
+            self.config["visual_mode"] = True
+            self._add_warning(tr(self.language, "warn_no_audio"))
+
+    def list_available_interfaces(self) -> list[NetworkInterface]:
+        return self._discover_fn()
+
+    def _refresh_contexts_from_os(self) -> None:
+        """Refresh adapter IPv4/gateway/connection state while preserving debounce history."""
+        specs = list(self.config.get("interfaces", []))
+        if not self._uses_explicit_interfaces(specs):
+            return
+        discovered = self._discover_fn()
+        resolved = resolve_configured_interfaces(specs, discovered)
+        existing = {ctx.iface.name.lower(): ctx for ctx in self.contexts}
+        updated: list[InterfaceContext] = []
+        for spec, iface in resolved:
+            prev = existing.get(iface.name.lower())
+            if prev is not None:
+                prev.spec = spec
+                prev.iface = iface
+                if self.config.get("detect_gateway", False) and iface.gateway:
+                    if prev.gateway_target is None or prev.gateway_target.host != iface.gateway:
+                        prev.gateway_target = TargetState("Local Gateway", iface.gateway, 0, "icmp", "gateway")
+                updated.append(prev)
+            else:
+                updated.append(self._build_context(spec, iface))
+        if updated:
+            self.contexts = updated
+
+    def set_interfaces(self, specs: list[str]) -> tuple[bool, str]:
+        """Update monitored interfaces live, preserving state for adapters kept active."""
+        cleaned = [s.strip() for s in specs if s.strip()]
+        with self._lock:
+            discovered = self._discover_fn() if self._uses_explicit_interfaces(cleaned) else []
+            resolved = resolve_configured_interfaces(cleaned, discovered)
+            existing = {ctx.iface.name.lower(): ctx for ctx in self.contexts}
+            new_contexts: list[InterfaceContext] = []
+            for spec, iface in resolved:
+                prev = existing.get(iface.name.lower())
+                if prev is not None:
+                    prev.spec = spec
+                    prev.iface = iface
+                    new_contexts.append(prev)
+                else:
+                    new_contexts.append(self._build_context(spec, iface))
+            self.contexts = new_contexts
+            self.config["interfaces"] = [] if cleaned == ["default"] else cleaned
+            self._persist()
+            lang = self.language
+            labels = ", ".join(
+                tr(lang, "iface_default_label") if c.iface.name == "default" else c.iface.name
+                for c in self.contexts
+            )
+        return True, tr(lang, "msg_interfaces_set", items=labels)
+
+    def _submit_probe(self, pool: ThreadPoolExecutor, obj: TargetState, iface: NetworkInterface, timeout_s: float) -> Any:
+        if self._checker_takes_iface:
+            return pool.submit(self._checker_fn, obj.host, obj.port, obj.method, timeout_s, iface)
+        return pool.submit(self._checker_fn, obj.host, obj.port, obj.method, timeout_s)
+
+    def _submit_dns(self, pool: ThreadPoolExecutor, obj: TargetState, iface: NetworkInterface, timeout_s: float) -> Any:
+        if self._dns_takes_iface:
+            return pool.submit(self._dns_checker_fn, obj.host, timeout_s, iface)
+        return pool.submit(self._dns_checker_fn, obj.host, timeout_s)
+
+    def run_cycle(self) -> None:
+        """Probe all targets across all active interfaces simultaneously in one pool."""
+        with self._lock:
+            self._refresh_contexts_from_os()
+            work_items: list[tuple[InterfaceContext, list[TargetState], list[TargetState], TargetState | None, TargetState | None]] = [
+                (ctx, list(ctx.references), list(ctx.custom_sites), ctx.dns_target, ctx.gateway_target)
+                for ctx in self.contexts
+            ]
+            timeout_s = float(self.config["timeout_s"])
+            fail_threshold = int(self.config["failures_to_down"])
+            ok_threshold = int(self.config["successes_to_up"])
+
+        total_tasks = sum(
+            len(refs) + len(sites) + (1 if dns_obj else 0) + (1 if gw_obj else 0)
+            for _ctx, refs, sites, dns_obj, gw_obj in work_items
+        )
+        futures: list[tuple[InterfaceContext, TargetState, Any]] = []
+        with ThreadPoolExecutor(max_workers=max(1, total_tasks)) as pool:
+            for ctx, refs, sites, dns_obj, gw_obj in work_items:
+                for obj in refs + sites + ([gw_obj] if gw_obj else []):
+                    futures.append((ctx, obj, self._submit_probe(pool, obj, ctx.iface, timeout_s)))
+                if dns_obj:
+                    futures.append((ctx, dns_obj, self._submit_dns(pool, dns_obj, ctx.iface, timeout_s)))
+            results = [(ctx, obj, fut.result()) for ctx, obj, fut in futures]
+
+        now = self._clock_fn()
+        time_label = self._now_fn().strftime("%H:%M:%S")
+        audio_candidates: list[tuple[int, str]] = []
+
+        with self._lock:
+            elapsed = max(0.0, now - self._last_cycle_ts)
+            self._last_cycle_ts = now
+            for ctx in self.contexts:
+                if ctx.internet_status == "DOWN":
+                    ctx.downtime_accum_s += elapsed
+
+            transitions: dict[tuple[int, int], tuple[str | None, float | None]] = {}
+            for ctx, obj, res in results:
+                transitions[(id(ctx), id(obj))] = obj.apply_result(res, fail_threshold, ok_threshold, now, time_label)
+
+            valid_lats = [
+                r.latency_ms
+                for ctx in self.contexts
+                for r in ctx.references
+                if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None
+            ]
+            self._latency_history.append(sum(valid_lats) / len(valid_lats) if valid_lats else None)
+            cycle_logged_transition = False
+
+            for ctx in self.contexts:
+                prefix = ctx.log_prefix()
+                # 1. Per-interface internet rule
+                all_down = bool(ctx.references) and all(r.status == "DOWN" for r in ctx.references)
+                any_up = any(r.status == "UP" for r in ctx.references)
+                if ctx.internet_status == "UP" and all_down:
+                    ctx.internet_status = "DOWN"
+                    ctx.internet_outages += 1
+                    ctx.internet_down_since = now
+                    err = self.logger.record("INTERNET_DOWN", f"{prefix}INTERNET", "")
+                    if err:
+                        self._add_warning(err)
+                    self._push_event(time_label, "FAIL", f"{prefix}INTERNET_DOWN")
+                    cycle_logged_transition = True
+                    audio_candidates.append((EVENT_PRIORITY["INTERNET_DOWN"], "INTERNET_DOWN"))
+                    self.flash_type = "DOWN"
+                    self.flash_until_ts = now + FLASH_DURATION_S
+                elif ctx.internet_status == "DOWN" and any_up:
+                    dur = (now - ctx.internet_down_since) if ctx.internet_down_since is not None else 0.0
+                    ctx.internet_status = "UP"
+                    ctx.internet_down_since = None
+                    ctx.last_outage_duration_s = dur
+                    ctx.last_reconnect_summary = tr(self.language, "reconnect_summary", dur=format_duration(dur))
+                    err = self.logger.record("INTERNET_RECOVERED", f"{prefix}INTERNET", dur)
+                    if err:
+                        self._add_warning(err)
+                    self._push_event(time_label, "OK", f"{prefix}INTERNET_RECOVERED ({format_duration(dur)})")
+                    cycle_logged_transition = True
+                    audio_candidates.append((EVENT_PRIORITY["INTERNET_RECOVERED"], "INTERNET_RECOVERED"))
+                    self.flash_type = "RECOVERY"
+                    self.flash_until_ts = now + FLASH_DURATION_S
+
+                # 2. Per-interface DNS resolution rule
+                if ctx.dns_target is not None:
+                    if not ctx.dns_alert_active and ctx.internet_status == "UP" and ctx.dns_target.status == "DOWN":
+                        ctx.dns_alert_active = True
+                        ctx.dns_down_since = now
+                        err = self.logger.record("DNS_FAILURE", f"{prefix}{ctx.dns_target.host}", "")
+                        if err:
+                            self._add_warning(err)
+                        self._push_event(time_label, "WARN", f"{prefix}DNS {ctx.dns_target.host} timeout")
+                        cycle_logged_transition = True
+                        audio_candidates.append((EVENT_PRIORITY["DNS_FAILURE"], "DNS_FAILURE"))
+                    elif ctx.dns_alert_active and ctx.dns_target.status == "UP":
+                        dur = (now - ctx.dns_down_since) if ctx.dns_down_since is not None else 0.0
+                        ctx.dns_alert_active = False
+                        ctx.dns_down_since = None
+                        err = self.logger.record("DNS_RECOVERED", f"{prefix}{ctx.dns_target.host}", dur)
+                        if err:
+                            self._add_warning(err)
+                        self._push_event(time_label, "OK", f"{prefix}DNS {ctx.dns_target.host} recovered ({format_duration(dur)})")
+                        cycle_logged_transition = True
+                        audio_candidates.append((EVENT_PRIORITY["DNS_RECOVERED"], "DNS_RECOVERED"))
+
+                # 3. Per-interface custom sites
+                for site in ctx.custom_sites:
+                    trans, dur = transitions.get((id(ctx), id(site)), (None, None))
+                    if trans == "DOWN":
+                        err = self.logger.record("SITE_DOWN", f"{prefix}{site.log_key()}", "")
+                        if err:
+                            self._add_warning(err)
+                        self._push_event(time_label, "FAIL", f"{prefix}{site.log_key()} ({site.detail})")
+                        cycle_logged_transition = True
+                        if ctx.internet_status == "DOWN" and site.mute_when_internet_down:
+                            site.muted_during_outage = True
+                        else:
+                            site.muted_during_outage = False
+                            audio_candidates.append((EVENT_PRIORITY["SITE_DOWN"], "SITE_DOWN"))
+                    elif trans == "RECOVERY":
+                        err = self.logger.record("SITE_RECOVERED", f"{prefix}{site.log_key()}", dur or 0.0)
+                        if err:
+                            self._add_warning(err)
+                        self._push_event(time_label, "OK", f"{prefix}{site.log_key()} recovered ({format_duration(dur or 0.0)})")
+                        cycle_logged_transition = True
+                        suppressed = site.muted_during_outage or (
+                            ctx.internet_status == "DOWN" and site.mute_when_internet_down
+                        )
+                        site.muted_during_outage = False
+                        if not suppressed:
+                            audio_candidates.append((EVENT_PRIORITY["SITE_RECOVERED"], "SITE_RECOVERED"))
+
+            if not cycle_logged_transition and self.contexts and self.contexts[0].references:
+                primary_refs = self.contexts[0].references
+                reachable = next(
+                    (r for r in primary_refs if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None),
+                    None,
+                )
+                if reachable is not None and reachable.latency_ms is not None:
+                    dest = reachable.host if reachable.method == "icmp" else f"{reachable.host}:{reachable.port}"
+                    level = "WARN" if reachable.latency_ms >= LATENCY_WARN_MS else "OK"
+                    self._push_event(time_label, level, f"{reachable.method.upper()} {dest}  {reachable.latency_ms:.0f} ms")
+                else:
+                    ref = primary_refs[0]
+                    dest = ref.host if ref.method == "icmp" else f"{ref.host}:{ref.port}"
+                    self._push_event(time_label, "FAIL", f"{ref.method.upper()} {dest}  {ref.detail or 'no response'}")
+
+            # 4. Global audio aggregation policy across all interfaces
+            if self.config["audio_enabled"]:
+                if audio_candidates:
+                    audio_candidates.sort(key=lambda item: item[0])
+                    self.audio.enqueue(audio_candidates[0][1])
+                    self._last_pulse_ts = now
+                elif (
+                    self.config["alarm_mode"] == "continuity"
+                    and (now - self._last_pulse_ts) >= float(self.config["continuity_pulse_s"])
+                ):
+                    any_outage = any(
+                        c.internet_status == "DOWN"
+                        or c.dns_alert_active
+                        or any(
+                            s.status == "DOWN"
+                            and not (c.internet_status == "DOWN" and s.mute_when_internet_down)
+                            for s in c.custom_sites
+                        )
+                        for c in self.contexts
+                    )
+                    if any_outage:
+                        self.audio.enqueue("CONTINUITY_PULSE", is_pulse=True)
+                        self._last_pulse_ts = now
+
+        if self._on_update is not None or self._event_queue is not None:
+            snap = self.get_snapshot()
+            if self._on_update is not None:
+                self._on_update(snap)
+            if self._event_queue is not None:
+                try:
+                    self._event_queue.put_nowait(snap)
+                except queue.Full:
+                    pass
+
+    def _persist(self) -> None:
+        err = save_config(self.config_path, self.config)
+        if err:
+            self._add_warning(err)
+
+    def add_site(
+        self,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+        mute_when_internet_down: bool = True,
+    ) -> tuple[bool, str]:
+        if not validate_host(host) or not validate_port(port):
+            return False, tr(self.language, "msg_invalid_host_port")
+        final_name = name.strip() or host
+        with self._lock:
+            if any(s.host == host and s.port == port for s in self.contexts[0].custom_sites):
+                return False, tr(self.language, "msg_site_exists", host=host, port=port)
+            for ctx in self.contexts:
+                ctx.custom_sites.append(
+                    TargetState(final_name, host, port, method, "custom", mute_when_internet_down=mute_when_internet_down)
+                )
+            self.config["custom_sites"].append(
+                {
+                    "name": final_name,
+                    "host": host,
+                    "method": method,
+                    "port": port,
+                    "mute_when_internet_down": mute_when_internet_down,
+                }
+            )
+            self._persist()
+            lang = self.language
+        return True, tr(lang, "msg_site_added", name=final_name, host=host, port=port)
+
+    def remove_site(self, index: int) -> tuple[bool, str]:
+        with self._lock:
+            if index < 0 or index >= len(self.contexts[0].custom_sites):
+                return False, tr(self.language, "msg_invalid_index")
+            removed = self.contexts[0].custom_sites.pop(index)
+            for ctx in self.contexts[1:]:
+                if index < len(ctx.custom_sites):
+                    ctx.custom_sites.pop(index)
+            if index < len(self.config["custom_sites"]):
+                self.config["custom_sites"].pop(index)
+            self._persist()
+            lang = self.language
+        return True, tr(lang, "msg_site_removed", name=removed.name, host=removed.host, port=removed.port)
+
+    def toggle_alarm_mode(self) -> str:
+        with self._lock:
+            new_mode = "events" if self.config["alarm_mode"] == "continuity" else "continuity"
+            self.config["alarm_mode"] = new_mode
+            self._persist()
+            return new_mode
+
+    def toggle_audio(self) -> bool:
+        with self._lock:
+            self.config["audio_enabled"] = not self.config["audio_enabled"]
+            self._persist()
+            return self.config["audio_enabled"]
+
+    def toggle_visual_mode(self) -> bool:
+        with self._lock:
+            self.config["visual_mode"] = not self.config["visual_mode"]
+            self._persist()
+            return self.config["visual_mode"]
+
+    def cycle_language(self) -> str:
+        """Switch to the next supported UI language and persist preference."""
+        with self._lock:
+            idx = SUPPORTED_LANGUAGES.index(self.language) if self.language in SUPPORTED_LANGUAGES else 0
+            new_lang = SUPPORTED_LANGUAGES[(idx + 1) % len(SUPPORTED_LANGUAGES)]
+            self.language = new_lang
+            self.config["language"] = new_lang
+            for ctx in self.contexts:
+                if ctx.last_outage_duration_s is not None:
+                    ctx.last_reconnect_summary = tr(
+                        new_lang, "reconnect_summary", dur=format_duration(ctx.last_outage_duration_s)
+                    )
+            self._persist()
+            return new_lang
+
+    def get_snapshot(self) -> dict[str, Any]:
+        """Return a thread-safe snapshot of all monitored interfaces for TUI rendering."""
+        now = self._clock_fn()
+        with self._lock:
+            total_s = max(0.001, now - self._session_start_ts)
+            iface_snaps: list[dict[str, Any]] = []
+            for ctx in self.contexts:
+                avail = max(0.0, min(100.0, (1.0 - ctx.downtime_accum_s / total_s) * 100.0))
+                iface_snaps.append({
+                    "name": ctx.iface.name,
+                    "ipv4": ctx.iface.ipv4,
+                    "connected": ctx.iface.connected,
+                    "internet_status": ctx.internet_status,
+                    "dns_alert": ctx.dns_alert_active,
+                    "internet_outages": ctx.internet_outages,
+                    "availability": avail,
+                    "last_reconnect": ctx.last_reconnect_summary,
+                    "references": [copy.copy(r) for r in ctx.references],
+                    "custom_sites": [copy.copy(s) for s in ctx.custom_sites],
+                    "dns": copy.copy(ctx.dns_target) if ctx.dns_target else None,
+                    "gateway": copy.copy(ctx.gateway_target) if ctx.gateway_target else None,
+                })
+            flash = None
+            if self.config["visual_mode"] and now < self.flash_until_ts:
+                if int((self.flash_until_ts - now) * 5) % 2 == 0:
+                    flash = self.flash_type
+            primary = iface_snaps[0]
+            agg_status = "DOWN" if any(i["internet_status"] == "DOWN" for i in iface_snaps) else "UP"
+            agg_dns = any(i["dns_alert"] for i in iface_snaps)
+            agg_outages = sum(i["internet_outages"] for i in iface_snaps)
+            min_avail = min(i["availability"] for i in iface_snaps)
+            return {
+                "interfaces": iface_snaps,
+                "internet_status": agg_status,
+                "dns_alert": agg_dns,
+                "references": primary["references"],
+                "custom_sites": primary["custom_sites"],
+                "dns": primary["dns"],
+                "gateway": primary["gateway"],
+                "last_reconnect": next((i["last_reconnect"] for i in iface_snaps if i["last_reconnect"]), ""),
+                "internet_outages": agg_outages,
+                "availability": min_avail,
+                "uptime_s": total_s,
+                "alarm_mode": self.config["alarm_mode"],
+                "audio_enabled": self.config["audio_enabled"],
+                "visual_mode": self.config["visual_mode"],
+                "language": self.language,
+                "flash": flash,
+                "warnings": list(self.warnings),
+                "latency_history": list(self._latency_history),
+                "recent_events": list(self._recent_events),
+            }
+
+

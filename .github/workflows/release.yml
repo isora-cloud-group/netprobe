@@ -1,0 +1,100 @@
+name: Release Binaries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: netprobe
+            binary_path: dist/netprobe.exe
+            is_windows: true
+          - os: ubuntu-22.04
+            artifact_name: netprobe-ubuntu-amd64
+            binary_path: dist/netprobe-ubuntu-amd64
+            is_windows: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pyinstaller
+
+      - name: Run automated tests
+        run: pytest -v
+
+      - name: Generate Windows PE version resource
+        if: matrix.is_windows
+        run: python -m netprobe --emit-version-info version_info.txt
+
+      - name: Build auditable single-file executable (Windows)
+        if: matrix.is_windows
+        run: >
+          pyinstaller --noconfirm --onefile --noupx --console
+          --name ${{ matrix.artifact_name }}
+          --version-file version_info.txt
+          --add-data "netprobe:netprobe"
+          --add-data "LICENSE:."
+          --add-data "requirements.txt:."
+          --add-data "README.md:."
+          netprobe/__main__.py
+
+      - name: Build auditable single-file executable (Ubuntu)
+        if: ${{ !matrix.is_windows }}
+        run: >
+          pyinstaller --noconfirm --onefile --noupx --console
+          --name ${{ matrix.artifact_name }}
+          --add-data "netprobe:netprobe"
+          --add-data "LICENSE:."
+          --add-data "requirements.txt:."
+          --add-data "README.md:."
+          netprobe/__main__.py
+
+      - name: Smoke-test binary (Windows)
+        if: matrix.is_windows
+        shell: pwsh
+        run: |
+          .\dist\netprobe.exe --version
+          .\dist\netprobe.exe --audit
+          .\dist\netprobe.exe --decompile "$env:RUNNER_TEMP\netprobe_audit"
+          .\dist\netprobe.exe --once --config "$env:RUNNER_TEMP\config.json" --log "$env:RUNNER_TEMP\outages.csv"
+
+      - name: Smoke-test binary (Ubuntu)
+        if: ${{ !matrix.is_windows }}
+        run: |
+          chmod +x ${{ matrix.binary_path }}
+          ./${{ matrix.binary_path }} --version
+          ./${{ matrix.binary_path }} --audit
+          ./${{ matrix.binary_path }} --decompile "$RUNNER_TEMP/netprobe_audit"
+          ./${{ matrix.binary_path }} --once --config "$RUNNER_TEMP/config.json" --log "$RUNNER_TEMP/outages.csv"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.binary_path }}
+
+      - name: Attach binary to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.binary_path }}

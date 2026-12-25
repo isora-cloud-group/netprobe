@@ -1,0 +1,112 @@
+"""CLI entry point for netprobe (zero top-level rich imports)."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from netprobe.audio import AudioEngine
+from netprobe.audit import emit_windows_version_info, run_audit, run_decompile
+from netprobe.core.engine import ContinuityMonitor
+from netprobe.core.logging_csv import OutageLogger, load_config
+from netprobe.models import (
+    APP_NAME,
+    CONFIG_FILENAME,
+    LOG_FILENAME,
+    SUPPORTED_LANGUAGES,
+    VERSION,
+    detect_system_language,
+    get_base_dir,
+    resolve_language,
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for netprobe."""
+    base = get_base_dir()
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} - Network continuity multimeter")
+    parser.add_argument("--config", type=Path, default=base / CONFIG_FILENAME, help="Path to config.json")
+    parser.add_argument("--log", type=Path, default=base / LOG_FILENAME, help="Path to outages.csv")
+    parser.add_argument("--once", action="store_true", help="Run a single probe cycle, print status, and exit")
+    parser.add_argument(
+        "--audit",
+        action="store_true",
+        help="Run in-memory static integrity and AST/bytecode parity audit (zero disk writes)",
+    )
+    parser.add_argument(
+        "--decompile",
+        "--extract",
+        dest="decompile_dir",
+        type=Path,
+        metavar="DIR",
+        help="Extract embedded package sources, live bytecode disassembly (.dis), module list, and SHA-256 manifest to DIR",
+    )
+    parser.add_argument(
+        "--emit-version-info",
+        dest="version_info_path",
+        type=Path,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--list-interfaces",
+        action="store_true",
+        help="List detected local IPv4 network interfaces and exit",
+    )
+    parser.add_argument(
+        "-i",
+        "--interfaces",
+        type=str,
+        default=None,
+        metavar="SPEC",
+        help="Comma-separated interfaces to probe simultaneously (e.g. 'wan', 'all', 'Ethernet 2,Wi-Fi', or 'default')",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=["auto", *SUPPORTED_LANGUAGES],
+        default=None,
+        help="UI language override (auto, en, es)",
+    )
+    parser.add_argument("--version", action="version", version=f"netprobe {VERSION}")
+    args = parser.parse_args(argv)
+
+    if args.version_info_path is not None:
+        return emit_windows_version_info(args.version_info_path)
+    if args.audit:
+        return run_audit()
+    if args.decompile_dir is not None:
+        return run_decompile(args.decompile_dir)
+    if args.list_interfaces:
+        from netprobe.tui.widgets import _print_interfaces_table
+
+        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
+        return _print_interfaces_table(cli_lang)
+
+    config, warnings = load_config(args.config)
+    if args.interfaces is not None:
+        config["interfaces"] = [s.strip() for s in args.interfaces.split(",") if s.strip()]
+    logger = OutageLogger(args.log)
+    logger.initialize()
+    monitor_ref: list[ContinuityMonitor] = []
+    audio = AudioEngine(
+        on_audio_failure=lambda: monitor_ref[0].enable_visual_fallback() if monitor_ref else None,
+        check_on_init=not args.once,
+    )
+    monitor = ContinuityMonitor(config, args.config, logger, audio, initial_warnings=warnings)
+    if args.lang is not None:
+        monitor.language = resolve_language(args.lang)
+    monitor_ref.append(monitor)
+    if not audio.available:
+        monitor.enable_visual_fallback()
+
+    if args.once:
+        from netprobe.tui.widgets import print_once_view
+
+        monitor.run_cycle()
+        print_once_view(monitor)
+        logger.record("PROGRAM_STOP", "SYSTEM", "")
+        return 0
+
+    from netprobe.tui.app import run_tui
+
+    run_tui(monitor)
+    return 0

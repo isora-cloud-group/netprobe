@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netprobe"
+version = "1.0.0"
+description = "Network continuity multimeter for the terminal with differentiated audio/visual alerts, multi-interface probing, CSV outage logs, and SecOps static audit."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+authors = [
+  {name = "Sandra Gabriela Puerto Torres"}
+]
+dependencies = [
+  "rich>=13.0.0",
+]
+
+[project.scripts]
+netprobe = "netprobe.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["netprobe*"]
