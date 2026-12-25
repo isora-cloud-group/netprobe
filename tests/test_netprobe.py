@@ -978,7 +978,7 @@ def test_corporate_tui_sparkline_and_recent_events(tmp_path: Path) -> None:
         c_110.print(np.build_view(snap, ui))
     out_en = cap_en.get()
     assert "NETWORK DIAGNOSTICS" in out_en
-    assert "[v1.0.0]" in out_en
+    assert f"[v{np.VERSION}]" in out_en
     assert "Interface:" in out_en
     assert "0ms" in out_en
     assert "[OK]" in out_en
@@ -999,7 +999,7 @@ def test_corporate_tui_sparkline_and_recent_events(tmp_path: Path) -> None:
         c_110.print(np.build_view(snap_es, ui))
     out_es = cap_es.get()
     assert "DIAGNÓSTICO DE RED" in out_es
-    assert "[v1.0.0]" in out_es
+    assert f"[v{np.VERSION}]" in out_es
     assert "Interfaz:" in out_es
     assert "0ms" in out_es
     assert "[OK]" in out_es

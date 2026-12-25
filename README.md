@@ -1,62 +1,110 @@
 <div align="center">
 
-# Netprobe (`Isora Cloud Group`)
-### Monitor de Continuidad y Diagnóstico de Red (`v1.0.0`)
+# netprobe · Network Continuity Probe
+### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.1.0`)
 
+[![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
+[![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
+[![Implementation](https://img.shields.io/badge/Implementation-Google%20Antigravity%20AI-6366f1?style=for-the-badge&logo=google&logoColor=white)](#7-attribution--license)
+[![Security](https://img.shields.io/badge/Security-Auditable%20--audit%20%7C%20--decompile-10b981?style=for-the-badge)](SECURITY.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE)
+
+> **«The continuity multimeter for your internet.»**
+>
+> 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
 
 </div>
 
-Monitor de continuidad y diagnóstico de red para terminal con alertas sonoras y visuales diferenciadas, sondeo multi-interfaz (`TCP` / `ICMP` / `DNS` / `Gateway`), logs CSV listos para escalar al ISP y auditoría estática SecOps.
+---
+
+## 1. Overview
+
+`netprobe` is a lightweight, modular Python terminal utility (packaged as standalone executables for **Windows 10/11** and **Ubuntu 22.04/24.04**) that continuously verifies outbound internet connectivity, OS/adapter DNS resolution, local gateway reachability, and user-defined TCP/ICMP endpoints. It emits **differentiated WAV audio signatures** (or full-screen visual flashes) on outage and recovery events and records ISP-ready CSV logs.
 
 ---
 
-## Características Clave (`v1.0.0`)
+## 2. Architecture & Invariants
 
-| Capacidad | Descripción |
-| :--- | :--- |
-| **Sondeo paralelo y debounce** | Verifica referencias WAN (`9.9.9.9`, `8.8.8.8`, `1.1.1.1`), DNS, gateway y sitios propios con histéresis (`3` fallos / `2` éxitos). |
-| **Multi-interfaz simultánea** | Monitorea múltiples adaptadores IPv4 en paralelo (`IP_UNICAST_IF` en Windows, `SO_BINDTODEVICE` en Linux) y consultas DNS RFC 1035. |
-| **Alertas sonoras WAV y modo visual** | Síntesis PCM 16-bit con `wave` (onda triangular en caída, senoidal en recuperación) y destello visual automático si no hay audio. |
-| **Dashboard TUI corporativo** | App Shell persistente en `rich`, gráfica sparkline de latencia, actividad reciente y soporte bilingüe `EN` / `ES`. |
-| **Logs CSV para ISP** | Registra `outages.csv` (`timestamp,event,target,duration_s`), cierres `INTERRUPTED` y rotación automática a 5 MB. |
-| **Auditoría SecOps (`--audit`)** | Verificación en memoria de paridad AST/bytecode sobre todo el paquete y extracción verificable con `--decompile`. |
+```mermaid
+flowchart LR
+    Targets["Reference Targets + Custom Sites + DNS + Gateway"] --> Pool["ThreadPoolExecutor (Parallel Probes)"]
+    Pool --> SM["Debounce State Machine (3 Fail -> DOWN, 2 OK -> UP)"]
+    SM --> Agg["Priority Aggregator (Internet > DNS > Site)"]
+    Agg --> Audio["AudioEngine (Daemon WAV Queue)"]
+    Agg --> TUI["Rich App Shell TUI (cli -> tui -> core -> models)"]
+    SM --> Log["OutageLogger (outages.csv, 5 MB Rotation)"]
+```
+
+- **Strict layer decoupling:** `cli -> tui -> core -> models`. Zero `rich` imports exist outside `netprobe/tui/`.
+- **False-alarm protection:** configurable debounce (`3` consecutive failures to go `DOWN`, `2` consecutive successes to recover) across multi-provider reference redundancy (`9.9.9.9`, `8.8.8.8`, `1.1.1.1`).
+- **Simultaneous multi-interface probing:** native IPv4 adapter discovery and socket binding (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux) with per-adapter RFC 1035 DNS queries.
+- **Unprivileged & auditable:** `shell=False` everywhere, zero `eval`, zero telemetry, and built-in `--audit` / `--decompile` verification.
 
 ---
 
-## Instalación y Uso Rápido
+## 3. Key Features & Controls
+
+| Key / Flag | Action |
+| :---: | :--- |
+| `A` | Open 4-field **Add Custom Site** form (`Host/IP`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`). |
+| `D` | Delete a custom site from monitoring and `config.json`. |
+| `I` | Open vertical checkbox **Interface Selector** (`↑/↓`, `Space`, `A`, `W`, `0/D`). |
+| `B` | Toggle alarm mode between **Continuity** and **Events**. |
+| `M` / `V` | Mute audio (`M`) or toggle visual flash mode (`V`). |
+| `L` / `C` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), or exit cleanly (`Q`). |
+
+### Synthesized Audio Signatures (16-bit PCM WAV, 10 ms Fade)
+
+| Event | Waveform & Pattern | Priority |
+| :--- | :--- | :---: |
+| `INTERNET_DOWN` / `CONTINUITY_PULSE` | Triangle wave: `880 Hz (120 ms)` → `80 ms` silence → `622 Hz (160 ms)` → `900 ms` silence | 1 (Highest) |
+| `INTERNET_RECOVERED` | Pure sine wave: `523 Hz (100 ms)` → `60 ms` silence → `784 Hz (180 ms)` → `1200 ms` silence | 1 (Highest) |
+| `DNS_FAILURE` / `DNS_RECOVERED` | Dual mid-tone cues (`660 / 550 Hz`) | 2 |
+| `SITE_DOWN` / `SITE_RECOVERED` | High-pitch cues (`1200 Hz` / `900 -> 1200 Hz`) | 3 |
+
+---
+
+## 4. Quick Start
 
 ```bash
 pip install -r requirements.txt
 python -m netprobe
 ```
 
-### Banderas Principales
-
 ```bash
-python -m netprobe --once                  # Ejecuta un ciclo de sondeo y sale
-python -m netprobe --list-interfaces       # Lista adaptadores IPv4 detectados
-python -m netprobe --interfaces wan        # Sondea todas las interfaces con gateway
-python -m netprobe --lang es               # Define idioma (auto, en, es)
-python -m netprobe --audit                 # Auditoría estática AST/bytecode (solo lectura)
+python -m netprobe --once                  # Run one probe cycle and exit
+python -m netprobe --list-interfaces       # List detected IPv4 network adapters
+python -m netprobe --interfaces wan        # Probe all WAN-capable adapters simultaneously
+python -m netprobe --lang en               # Override UI language (auto, en, es)
+python -m netprobe --audit                 # Read-only AST/bytecode parity audit
+python -m netprobe --decompile ./audit_out # Export package sources, .dis bytecode, and SHA-256 manifest
 ```
 
 ---
 
-## Atajos de Teclado (TUI)
+## 5. Configuration & Outage Log
 
-| Tecla | Acción | Tecla | Acción |
-| :---: | :--- | :---: | :--- |
-| `A` | Agregar sitio personalizado | `I` | Selector interactivo de interfaces |
-| `D` | Eliminar sitio personalizado | `L` | Cambiar idioma (`EN` / `ES`) |
-| `B` | Alternar modo (`Continuidad` / `Eventos`) | `C` | Créditos y licencia |
-| `M` | Silenciar / activar audio | `Q` | Salir limpiamente |
-| `V` | Modo visual (destello en pantalla) | | |
+- **`config.json`:** Auto-generated with safe defaults if missing; corrupt fields trigger non-fatal warnings and fall back safely.
+- **`outages.csv`:** Operational session log (`timestamp,event,target,duration_s`) with `INTERRUPTED` recovery on abrupt shutdown and 5 MB rotation (`outages.csv.1`).
+
+> [!NOTE]
+> `outages.csv` is an operational troubleshooting log for ISP escalation and internal diagnostics; it does not constitute certified SLA proof.
 
 ---
 
-## Créditos y Licencia
+## 6. Testing & Verification
 
-- **Arquitectura y Diseño:** Sandra Gabriela Puerto Torres ([sandrapuerto.com](https://sandrapuerto.com) · [linkedin.com/in/sandra-puerto](https://www.linkedin.com/in/sandra-puerto))
-- **Implementado con:** Google Antigravity
-- **Licencia:** [Apache-2.0](LICENSE) (`© 2026 Sandra Gabriela Puerto Torres`)
+```bash
+pytest -v
+python -m netprobe --audit
+```
+
+---
+
+## 7. Attribution & License
+
+- **Umbrella Organization:** [Isora Cloud Group](https://isora.com.co)
+- **Architect & Designer:** [Sandra Gabriela Puerto Torres (SGPT)](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
+- **AI Engineering:** Google Antigravity AI
+- **Contact:** `contact@isora.com.co` | **Security:** `security@isora.com.co`
+- **License:** [Apache License, Version 2.0](LICENSE) (`© 2026 Sandra Gabriela Puerto Torres`)

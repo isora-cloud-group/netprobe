@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netprobe"
-version = "1.0.0"
+version = "1.1.0"
 description = "Network continuity multimeter for the terminal with differentiated audio/visual alerts, multi-interface probing, CSV outage logs, and SecOps static audit."
 readme = "README.md"
 license = {text = "Apache-2.0"}
