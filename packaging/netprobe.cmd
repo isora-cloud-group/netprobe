@@ -23,5 +23,9 @@ if defined PYTHONPATH (
     set "PYTHONPATH=%APP_ROOT%;%APP_ROOT%\site-packages"
 )
 
+rem Ensure UTF-8 I/O on Windows consoles/pipes (box-drawing & Unicode glyphs)
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
 "%APP_ROOT%\runtime\python.exe" -c "import os,runpy,sys; [sys.path.insert(0,p) for p in reversed(os.environ.get('PYTHONPATH','').split(os.pathsep)) if p and p not in sys.path]; sys.argv=['netprobe',*sys.argv[1:]]; runpy.run_module('netprobe',run_name='__main__',alter_sys=True)" %*
 exit /b %ERRORLEVEL%
