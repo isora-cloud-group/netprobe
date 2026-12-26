@@ -9,26 +9,47 @@ import locale
 import os
 import re
 import sys
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 APP_NAME = "Network Continuity Probe"
 ORGANIZATION = "Isora Cloud Group"
 AUTHOR = "Sandra Gabriela Puerto Torres"
 LICENSE_ID = "Apache-2.0"
 
 CONFIG_FILENAME = "config.json"
+LOG_DIR = "logs"
 LOG_FILENAME = "outages.csv"
 MAX_LOG_BYTES = 5 * 1024 * 1024
-CSV_HEADERS = ["timestamp", "event", "target", "duration_s"]
+CSV_HEADERS = ["timestamp", "tz", "interface", "mode", "target", "protocol", "host", "port", "event", "duration_s"]
 FLASH_DURATION_S = 4.0
 BUNDLED_AUDIT_FILES = ("netprobe.py", "LICENSE", "requirements.txt", "README.md")
 
 LATENCY_WARN_MS = 100.0
 LATENCY_HIGH_MS = 250.0
+
+VPN_PROFILES: dict[bool, dict[str, float | int]] = {
+    False: {
+        "dns_warn_ms": 65.0,
+        "tcp_warn_ms": 110.0,
+        "tcp_high_ms": 250.0,
+        "loss_warn_pct": 1.0,
+        "loss_fail_pct": 10.0,
+        "failures_to_down": 3,
+    },
+    True: {
+        "dns_warn_ms": 175.0,
+        "tcp_warn_ms": 275.0,
+        "tcp_high_ms": 450.0,
+        "loss_warn_pct": 5.0,
+        "loss_fail_pct": 15.0,
+        "failures_to_down": 5,
+    },
+}
 
 # Frequencies (Hz) and durations (ms). frequency_hz == 0 indicates a silent gap.
 TONES: dict[str, list[tuple[int, int]]] = {
@@ -75,9 +96,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "col_latency": "Latency",
         "col_down": "Outages",
         "col_last": "Last Check",
-        "grp_ref": "Reference",
-        "grp_custom": "Custom",
-        "grp_dns": "DNS",
+        "grp_ref": "Internet",
+        "grp_custom": "Service",
+        "grp_dns": "Internet",
         "grp_gw": "Gateway",
         "name_system_dns": "System DNS",
         "name_local_gw": "Local Gateway",
@@ -90,9 +111,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "panel_events_title": "Recent Activity",
         "label_status": "Overall Status",
         "label_interface": "Interface",
-        "stat_min": "Min",
-        "stat_avg": "Avg",
+        "label_interface_compact": "IF",
+        "stat_min": "Minimum",
+        "stat_min_compact": "Min",
+        "stat_avg": "Average",
+        "stat_avg_compact": "Avg",
         "stat_loss": "Loss",
+        "stat_loss_compact": "Loss",
         "events_empty": "[INFO] Waiting for probe results...",
         "reason_port_closed": "port closed",
         "reason_no_response": "no response",
@@ -139,6 +164,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "iface_none_found": "No active non-loopback IPv4 interfaces detected.",
         "stat_outages": "Outages: {count}",
         "stat_avail": "Availability: {pct:.1f}%",
+        "stat_avail_compact": "Avail: {pct:.1f}%",
         "stat_session": "Session: {dur}",
         "stat_last_outage": "Last outage: {summary}",
         "reconnect_summary": "Internet down for {dur}",
@@ -174,6 +200,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_visual_off": "Visual mode disabled.",
         "msg_lang_changed": "Language: {label} ({code}).",
         "warn_no_audio": "No audio device available: visual mode enabled automatically.",
+        "reset_label": "Reset",
+        "reset_title": "Reset Factory Defaults",
+        "reset_prompt": "Reset config.json to factory defaults? (outages.csv will be kept)",
+        "reset_help": "[Y / Enter] Reset config.json   [Esc] Cancel",
+        "msg_reset_config": "Configuration reset to factory defaults.",
+        "msg_file_opened": "Opened {name} in editor.",
+        "msg_file_open_err": "Could not open file: {err}",
+        "open_err_title": "Open Log File",
+        "open_err_body": "Could not open the file automatically ({err}).\nYou can open it manually at:",
+        "open_err_help": "[Enter / Esc] Back",
     },
     "es": {
         "banner_ok": "INTERNET OK",
@@ -189,9 +225,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "col_latency": "Latencia",
         "col_down": "Caídas",
         "col_last": "Últ. Rev.",
-        "grp_ref": "Referencia",
-        "grp_custom": "Propio",
-        "grp_dns": "DNS",
+        "grp_ref": "Internet",
+        "grp_custom": "Servicio",
+        "grp_dns": "Internet",
         "grp_gw": "Gateway",
         "name_system_dns": "DNS del sistema",
         "name_local_gw": "Gateway local",
@@ -204,9 +240,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "panel_events_title": "Actividad Reciente",
         "label_status": "Estado General",
         "label_interface": "Interfaz",
-        "stat_min": "Mín",
-        "stat_avg": "Prom",
+        "label_interface_compact": "IF",
+        "stat_min": "Mínimo",
+        "stat_min_compact": "Mín",
+        "stat_avg": "Promedio",
+        "stat_avg_compact": "Prom",
         "stat_loss": "Pérdida",
+        "stat_loss_compact": "Pérd",
         "events_empty": "[INFO] Esperando resultados de sondeo...",
         "reason_port_closed": "puerto cerrado",
         "reason_no_response": "sin respuesta",
@@ -253,6 +293,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "iface_none_found": "No se detectaron interfaces IPv4 activas.",
         "stat_outages": "Caídas: {count}",
         "stat_avail": "Disponibilidad: {pct:.1f}%",
+        "stat_avail_compact": "Disp.: {pct:.1f}%",
         "stat_session": "Sesión: {dur}",
         "stat_last_outage": "Último corte: {summary}",
         "reconnect_summary": "Sin internet durante {dur}",
@@ -288,6 +329,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_visual_off": "Modo visual desactivado.",
         "msg_lang_changed": "Idioma: {label} ({code}).",
         "warn_no_audio": "Sin dispositivo de audio: modo visual activado automáticamente.",
+        "reset_label": "Restablecer",
+        "reset_title": "Restablecer Valores de Fábrica",
+        "reset_prompt": "¿Restablecer config.json a los valores de fábrica? (se conserva outages.csv)",
+        "reset_help": "[S / Enter] Restablecer config.json   [Esc] Cancelar",
+        "msg_reset_config": "Configuración restablecida a valores de fábrica.",
+        "msg_file_opened": "Archivo {name} abierto en el editor.",
+        "msg_file_open_err": "No se pudo abrir el archivo: {err}",
+        "open_err_title": "Abrir Archivo de Historial",
+        "open_err_body": "No se pudo abrir el archivo automáticamente ({err}).\nPuedes abrirlo manualmente en:",
+        "open_err_help": "[Enter / Esc] Volver",
     },
 }
 
@@ -348,6 +399,26 @@ def tr(lang: str, key: str, **kwargs: Any) -> str:
     return template.format(**kwargs) if kwargs else template
 
 
+def tr_resp(lang: str, key: str, compact: bool = False, **kwargs: Any) -> str:
+    """Return full or compact localized UI string depending on terminal width."""
+    if compact:
+        compact_key = f"{key}_compact"
+        table = TRANSLATIONS.get(lang, TRANSLATIONS["en"])
+        if compact_key in table or compact_key in TRANSLATIONS["en"]:
+            return tr(lang, compact_key, **kwargs)
+    return tr(lang, key, **kwargs)
+
+
+def get_active_profile(config: dict[str, Any]) -> dict[str, float | int]:
+    """Return active latency/loss/debounce thresholds for Direct vs VPN profile."""
+    is_vpn = bool(config.get("vpn_mode", False))
+    prof = dict(VPN_PROFILES[is_vpn])
+    for key in ("dns_warn_ms", "tcp_warn_ms", "tcp_high_ms", "loss_warn_pct", "loss_fail_pct"):
+        if key in config and isinstance(config[key], (int, float)) and not isinstance(config[key], bool):
+            prof[key] = float(config[key])
+    return prof
+
+
 
 
 def get_base_dir() -> Path:
@@ -399,6 +470,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "dns_test_hostname": "google.com",
     "dns_server": "",
     "detect_gateway": False,
+    "vpn_mode": False,
+    "interface_alerts": {},
     "language": "auto",
     "interfaces": [],
     "internet_references": copy.deepcopy(DEFAULT_REFERENCES),
@@ -581,6 +654,8 @@ class InterfaceContext:
     last_outage_duration_s: float | None = None
     last_reconnect_summary: str = ""
     downtime_accum_s: float = 0.0
+    alert_enabled: bool = True
+    latency_history: deque[float | None] = field(default_factory=lambda: deque(maxlen=60))
 
     def log_prefix(self) -> str:
         return "" if self.iface.name == "default" else f"[{self.iface.name}] "

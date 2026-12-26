@@ -7,6 +7,7 @@ import csv
 import json
 import os
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -40,6 +41,12 @@ def _validate_target_dict(item: Any, is_custom: bool, warnings: list[str], idx: 
         port = 443
     name = str(item.get("name", "")).strip() or host
     entry: dict[str, Any] = {"name": name, "host": host, "method": method, "port": port}
+    raw_ifaces = item.get("interfaces", [])
+    if isinstance(raw_ifaces, list):
+        entry["interfaces"] = [str(x).strip() for x in raw_ifaces if isinstance(x, str) and x.strip()]
+    else:
+        warnings.append(f"'interfaces' invalid for '{name}' (expected list); using all interfaces.")
+        entry["interfaces"] = []
     if is_custom:
         mute = item.get("mute_when_internet_down", True)
         if not isinstance(mute, bool):
@@ -123,7 +130,7 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
         else:
             warnings.append(f"Field 'language' invalid ({lang_val!r}); using 'auto'.")
 
-    for bool_key in ("audio_enabled", "visual_mode", "check_dns_resolution", "detect_gateway"):
+    for bool_key in ("audio_enabled", "visual_mode", "check_dns_resolution", "detect_gateway", "vpn_mode"):
         if bool_key in raw:
             if isinstance(raw[bool_key], bool):
                 cfg[bool_key] = raw[bool_key]
@@ -183,6 +190,25 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
         else:
             warnings.append("Field 'interfaces' invalid (expected list); using OS default routing.")
 
+    if "interface_alerts" in raw:
+        raw_alerts = raw["interface_alerts"]
+        if isinstance(raw_alerts, dict):
+            cfg["interface_alerts"] = {
+                str(k).strip(): bool(v)
+                for k, v in raw_alerts.items()
+                if isinstance(k, str) and k.strip() and isinstance(v, bool)
+            }
+        else:
+            warnings.append("Field 'interface_alerts' invalid (expected object); using defaults.")
+
+    for prof_key in ("dns_warn_ms", "tcp_warn_ms", "tcp_high_ms", "loss_warn_pct", "loss_fail_pct"):
+        if prof_key in raw:
+            val = raw[prof_key]
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                cfg[prof_key] = float(val)
+            else:
+                warnings.append(f"Field '{prof_key}' invalid ({val!r}); using profile default.")
+
     return cfg, warnings
 
 
@@ -196,51 +222,111 @@ class OutageLogger:
         path: Path,
         max_bytes: int = MAX_LOG_BYTES,
         now_fn: Callable[[], datetime] = datetime.now,
+        mode_fn: Callable[[], str] | None = None,
     ) -> None:
         self.path = path
         self.max_bytes = max_bytes
         self._now_fn = now_fn
+        self._mode_fn: Callable[[], str] = mode_fn or (lambda: "Directa")
         self._lock = threading.Lock()
         self.write_error: str | None = None
 
-    def _timestamp(self) -> str:
-        return self._now_fn().strftime("%Y-%m-%d %H:%M:%S")
+    def _timestamp_and_tz(self) -> tuple[str, str]:
+        dt = self._now_fn()
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        offset = dt.utcoffset()
+        if offset is None:
+            tz_label = "UTC+00:00"
+        else:
+            total_mins = int(offset.total_seconds() // 60)
+            sign = "+" if total_mins >= 0 else "-"
+            hh, mm = divmod(abs(total_mins), 60)
+            tz_label = f"UTC{sign}{hh:02d}:{mm:02d}"
+        return dt.isoformat(timespec="seconds"), tz_label
 
     def _rotate_if_needed(self) -> None:
         if self.path.exists() and self.path.stat().st_size >= self.max_bytes:
             backup = self.path.with_name(f"{self.path.name}.1")
             os.replace(self.path, backup)
 
-    def _write_row(self, event: str, target: str, duration_s: str | float = "") -> None:
+    def _migrate_header_if_needed(self) -> None:
+        """Migrate legacy 4-col, 6-col, or 7-col outages.csv to the 10-col header cleanly."""
+        if not self.path.exists() or self.path.stat().st_size == 0:
+            return
+        with self.path.open("r", newline="", encoding="utf-8", errors="replace") as rfh:
+            all_rows = list(csv.reader(rfh))
+        if not all_rows:
+            return
+        header = [c.strip() for c in all_rows[0]]
+        if header == CSV_HEADERS:
+            return
+        migrated: list[list[str]] = [CSV_HEADERS]
+        for row in all_rows:
+            if not row or row[0] == "timestamp":
+                continue
+            if len(row) >= 10:
+                migrated.append(row[:10])
+            elif len(row) >= 7:
+                migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", row[3] or "—", row[5], "", "", "", row[4], row[6]])
+            elif len(row) >= 6:
+                migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", "—", row[4], "", "", "", row[3], row[5]])
+            elif len(row) >= 4:
+                migrated.append([row[0], "—", "SYSTEM", "—", row[2], "", "", "", row[1], row[3]])
+        with self.path.open("w", newline="", encoding="utf-8") as wfh:
+            csv.writer(wfh).writerows(migrated)
+
+    def _write_row(
+        self,
+        event: str,
+        target: str,
+        duration_s: str | float = "",
+        interface: str = "SYSTEM",
+        mode: str | None = None,
+        protocol: str = "",
+        host: str = "",
+        port: str = "",
+    ) -> None:
         self._rotate_if_needed()
+        self._migrate_header_if_needed()
         is_new = not self.path.exists() or self.path.stat().st_size == 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             if is_new:
                 writer.writerow(CSV_HEADERS)
+            ts_iso, tz_label = self._timestamp_and_tz()
             dur = f"{duration_s:.1f}" if isinstance(duration_s, (int, float)) else duration_s
-            writer.writerow([self._timestamp(), event, target, dur])
+            eff_mode = (mode or self._mode_fn() or "Directa").strip()
+            eff_iface = (interface or "SYSTEM").strip()
+            writer.writerow([ts_iso, tz_label, eff_iface, eff_mode, target, protocol, host, port, event, dur])
 
-    def _open_outages(self) -> list[str]:
+    def _open_outages(self) -> list[tuple[str, str]]:
         if not self.path.exists():
             return []
-        open_items: dict[tuple[str, str], str] = {}
+        open_items: dict[tuple[str, str], tuple[str, str]] = {}
         with self.path.open("r", newline="", encoding="utf-8", errors="replace") as fh:
             for row in csv.reader(fh):
-                if len(row) < 3:
+                if len(row) >= 10:
+                    iface, tgt, ev = row[2].strip(), row[4].strip(), row[8].strip()
+                elif len(row) >= 7:
+                    iface, ev, tgt = row[2].strip(), row[4].strip(), row[5].strip()
+                elif len(row) >= 6:
+                    iface, ev, tgt = row[2].strip(), row[3].strip(), row[4].strip()
+                elif len(row) >= 3:
+                    iface, ev, tgt = "SYSTEM", row[1].strip(), row[2].strip()
+                else:
                     continue
-                ev, tgt = row[1].strip(), row[2].strip()
                 if ev == "INTERNET_DOWN":
-                    open_items[("INTERNET", tgt)] = tgt
+                    open_items[("INTERNET", tgt)] = (tgt, iface)
                 elif ev == "INTERNET_RECOVERED":
                     open_items.pop(("INTERNET", tgt), None)
                 elif ev == "SITE_DOWN":
-                    open_items[("SITE", tgt)] = tgt
+                    open_items[("SITE", tgt)] = (tgt, iface)
                 elif ev == "SITE_RECOVERED":
                     open_items.pop(("SITE", tgt), None)
                 elif ev == "DNS_FAILURE":
-                    open_items[("DNS", tgt)] = tgt
+                    open_items[("DNS", tgt)] = (tgt, iface)
                 elif ev == "DNS_RECOVERED":
                     open_items.pop(("DNS", tgt), None)
                 elif ev == "INTERRUPTED":
@@ -252,22 +338,197 @@ class OutageLogger:
         """Close any dangling outage with INTERRUPTED and append PROGRAM_START."""
         with self._lock:
             try:
-                for tgt in self._open_outages():
-                    self._write_row("INTERRUPTED", tgt, "unknown")
-                self._write_row("PROGRAM_START", "SYSTEM", "")
+                for tgt, iface in self._open_outages():
+                    self._write_row("INTERRUPTED", tgt, "unknown", interface=iface)
+                self._write_row("PROGRAM_START", "SYSTEM", "", interface="SYSTEM")
                 self.write_error = None
             except OSError as exc:
                 self.write_error = f"Cannot write {self.path.name}: {exc}"
             return self.write_error
 
-    def record(self, event: str, target: str, duration_s: str | float = "") -> str | None:
-        """Append a single event row to outages.csv."""
+    def reset_log(self) -> str | None:
+        """Delete outages.csv (and rotated .1) and start a fresh log."""
         with self._lock:
             try:
-                self._write_row(event, target, duration_s)
+                for p in (self.path, self.path.with_name(f"{self.path.name}.1")):
+                    if p.exists():
+                        p.unlink()
+                self._write_row("CONFIG_RESET", "SYSTEM", "", interface="SYSTEM")
+                self.write_error = None
+            except OSError as exc:
+                self.write_error = f"Cannot reset {self.path.name}: {exc}"
+            return self.write_error
+
+    def archive_and_clear(self) -> tuple[bool, str | None, str | None]:
+        """Archive outages.csv to outages_<start>_a_<end>.csv and create a clean header-only file."""
+        with self._lock:
+            try:
+                if not self.path.exists():
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    with self.path.open("w", newline="", encoding="utf-8") as fh:
+                        csv.writer(fh).writerow(CSV_HEADERS)
+                    self.write_error = None
+                    return False, None, None
+
+                with self.path.open("r", newline="", encoding="utf-8", errors="replace") as rfh:
+                    all_rows = list(csv.reader(rfh))
+                data_rows = [r for r in all_rows if r and r[0] != "timestamp"]
+                if not data_rows:
+                    self.write_error = None
+                    return False, None, None
+
+                parsed_dts: list[datetime] = []
+                for r in data_rows:
+                    ts_raw = r[0].strip()
+                    try:
+                        parsed_dts.append(datetime.fromisoformat(ts_raw))
+                    except ValueError:
+                        continue
+
+                if parsed_dts:
+                    min_dt = min(parsed_dts)
+                    max_dt = max(parsed_dts)
+                    if min_dt.date() == max_dt.date():
+                        start_lbl = min_dt.strftime("%Y-%m-%d_%H-%M")
+                        end_lbl = max_dt.strftime("%Y-%m-%d_%H-%M")
+                    else:
+                        start_lbl = min_dt.strftime("%Y-%m-%d")
+                        end_lbl = max_dt.strftime("%Y-%m-%d")
+                else:
+                    today_lbl = self._now_fn().strftime("%Y-%m-%d_%H-%M")
+                    start_lbl, end_lbl = today_lbl, today_lbl
+
+                stem = f"outages_{start_lbl}_a_{end_lbl}"
+                arc_path = self.path.with_name(f"{stem}.csv")
+                suffix = 2
+                while arc_path.exists():
+                    arc_path = self.path.with_name(f"{stem}_{suffix}.csv")
+                    suffix += 1
+
+                os.replace(self.path, arc_path)
+                with self.path.open("w", newline="", encoding="utf-8") as wfh:
+                    csv.writer(wfh).writerow(CSV_HEADERS)
+                self.write_error = None
+                return True, arc_path.name, None
+            except OSError as exc:
+                self.write_error = f"Cannot archive {self.path.name}: {exc}"
+                return False, None, self.write_error
+
+    def record(
+        self,
+        event: str,
+        target: str,
+        duration_s: str | float = "",
+        interface: str = "SYSTEM",
+        mode: str | None = None,
+        protocol: str = "",
+        host: str = "",
+        port: str = "",
+    ) -> str | None:
+        """Append a single event row to outages.csv."""
+        return self.record_many([(event, target, duration_s, interface, mode, protocol, host, port)])
+
+    def record_many(
+        self,
+        entries: list[tuple[Any, ...]],
+    ) -> str | None:
+        """Append multiple event rows atomically in a single file open."""
+        if not entries:
+            return None
+        with self._lock:
+            try:
+                self._rotate_if_needed()
+                self._migrate_header_if_needed()
+                is_new = not self.path.exists() or self.path.stat().st_size == 0
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", newline="", encoding="utf-8") as fh:
+                    writer = csv.writer(fh)
+                    if is_new:
+                        writer.writerow(CSV_HEADERS)
+                    ts_iso, tz_label = self._timestamp_and_tz()
+                    for item in entries:
+                        event, target, duration_s, interface, mode = item[:5]
+                        protocol = item[5] if len(item) > 5 else ""
+                        host = item[6] if len(item) > 6 else ""
+                        port = item[7] if len(item) > 7 else ""
+                        dur = f"{duration_s:.1f}" if isinstance(duration_s, (int, float)) else duration_s
+                        eff_mode = (mode or self._mode_fn() or "Directa").strip()
+                        eff_iface = (interface or "SYSTEM").strip()
+                        writer.writerow([ts_iso, tz_label, eff_iface, eff_mode, target, protocol, host, port, event, dur])
                 self.write_error = None
             except OSError as exc:
                 self.write_error = f"Error writing {self.path.name}: {exc}"
             return self.write_error
+
+    def read_history(self, limit: int = 500) -> list[dict[str, str]]:
+        """Read the latest outage log entries (newest first), bounded in memory."""
+        tail: deque[dict[str, str]] = deque(maxlen=max(1, limit))
+        paths = [self.path.with_name(f"{self.path.name}.1"), self.path]
+        with self._lock:
+            for p in paths:
+                if not p.is_file():
+                    continue
+                try:
+                    with p.open("r", newline="", encoding="utf-8", errors="replace") as fh:
+                        for row in csv.reader(fh):
+                            if not row or row[0] == "timestamp":
+                                continue
+                            if len(row) >= 10:
+                                tail.append({
+                                    "timestamp": row[0],
+                                    "tz": row[1] or "—",
+                                    "interface": row[2] or "—",
+                                    "mode": row[3] or "—",
+                                    "target": row[4] or "—",
+                                    "protocol": row[5] or "—",
+                                    "host": row[6] or "—",
+                                    "port": row[7] or "—",
+                                    "event": row[8],
+                                    "duration_s": row[9],
+                                })
+                            elif len(row) >= 7:
+                                tail.append({
+                                    "timestamp": row[0],
+                                    "tz": row[1] or "—",
+                                    "interface": row[2] or "—",
+                                    "mode": row[3] or "—",
+                                    "target": row[5] or "—",
+                                    "protocol": "—",
+                                    "host": "—",
+                                    "port": "—",
+                                    "event": row[4],
+                                    "duration_s": row[6],
+                                })
+                            elif len(row) >= 6:
+                                tail.append({
+                                    "timestamp": row[0],
+                                    "tz": row[1] or "—",
+                                    "interface": row[2] or "—",
+                                    "mode": "—",
+                                    "target": row[4] or "—",
+                                    "protocol": "—",
+                                    "host": "—",
+                                    "port": "—",
+                                    "event": row[3],
+                                    "duration_s": row[5],
+                                })
+                            elif len(row) >= 4:
+                                tail.append({
+                                    "timestamp": row[0],
+                                    "tz": "—",
+                                    "interface": "SYSTEM",
+                                    "mode": "—",
+                                    "target": row[2] or "—",
+                                    "protocol": "—",
+                                    "host": "—",
+                                    "port": "—",
+                                    "event": row[1],
+                                    "duration_s": row[3],
+                                })
+                except OSError:
+                    continue
+        rows = list(tail)
+        rows.reverse()
+        return rows
 
 

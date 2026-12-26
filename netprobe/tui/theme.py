@@ -35,10 +35,19 @@ _TABLE_BOX = Box(
 )
 
 
-def _status_style(obj: TargetState, lang: str = "en") -> tuple[str, str]:
+def _status_style(
+    obj: TargetState,
+    lang: str = "en",
+    profile: dict[str, float | int] | None = None,
+) -> tuple[str, str]:
     if obj.status == "UP":
         label = tr(lang, "status_up_refused" if obj.last_raw == "REFUSED" else "status_up")
-        if obj.latency_ms is not None and obj.latency_ms >= LATENCY_WARN_MS:
+        warn_ms = float(
+            (profile["dns_warn_ms"] if obj.group == "dns" else profile["tcp_warn_ms"])
+            if profile
+            else LATENCY_WARN_MS
+        )
+        if obj.latency_ms is not None and obj.latency_ms >= warn_ms:
             return label, f"bold {THEME_WARN}"
         return label, f"bold {THEME_OK}"
     if obj.status == "DOWN":
@@ -49,12 +58,18 @@ def _status_style(obj: TargetState, lang: str = "en") -> tuple[str, str]:
     return tr(lang, "status_starting"), f"bold {THEME_WARN}"
 
 
-def _latency_style(latency_ms: float | None) -> str:
+def _latency_style(
+    latency_ms: float | None,
+    is_dns: bool = False,
+    profile: dict[str, float | int] | None = None,
+) -> str:
     if latency_ms is None:
         return THEME_MUTED
-    if latency_ms >= LATENCY_HIGH_MS:
+    warn_ms = float((profile["dns_warn_ms"] if is_dns else profile["tcp_warn_ms"]) if profile else LATENCY_WARN_MS)
+    high_ms = float(profile["tcp_high_ms"] if profile else LATENCY_HIGH_MS)
+    if latency_ms >= high_ms:
         return f"bold {THEME_ERR}"
-    if latency_ms >= LATENCY_WARN_MS:
+    if latency_ms >= warn_ms:
         return f"bold {THEME_WARN}"
     return THEME_TEXT
 

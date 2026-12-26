@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- **Dedicated `logs/` Directory & 10-Column Audit CSV:** Moved log storage to `logs/outages.csv` (auto-created on startup/write, with non-destructive migration of root `outages.csv`) and expanded the schema to `timestamp,tz,interface,mode,target,protocol,host,port,event,duration_s`.
+- **Per-Probe Logging & Safe Archiving:** Every individual TCP, ICMP, and DNS probe result is now recorded alongside state transitions (`INTERNET_DOWN`, `SITE_DOWN`, `DNS_FAILURE`, `VPN_MODE_ON`/`OFF`, recoveries). Pressing `[C]` in `[H] History` archives `logs/outages.csv` to `logs/outages_<start>_a_<end>.csv` (without overwriting existing archives) and creates a fresh header-only file.
+- **Live `[H] History` Viewer with `[O] Open` & Fallback Modal:** Auto-refreshes on file `mtime`/`size`/inode changes without losing scroll position, splits ISO 8601 timestamps visually into `Date`, `Time`, and `TZ`, adds `[O] Open` using the OS default editor (`notepad`/`open`/`xdg-open`), and shows a centered fallback modal with the absolute path if opening fails.
+- **Compact Sidecar Mode (`netprobe/tui/compact.py`):** Dedicated minimalist view for narrow terminals (`width < 70`) with a centered 1-line header (`NETPROBE · VPN:ON|OFF · OK X/Y`), per-interface and target rows without panels/sparklines, bottom-anchored `[?] Menu  [P] VPN  [Q] Quit`, and `[?]` quick menu modal.
+- **VPN Profile Mode (`[P]`):** Persistent `vpn_mode` thresholds (`VPN` vs `Direct`), non-destructive OS-default confirmation modal when physical NICs are active, and `[VPN]` routed-traffic detection.
+- **Per-Interface Alarm Toggle & Per-Interface Target Assignment:** Toggle alerts per NIC (`[N]`/`Tab` in `[I]`) and assign `Service` or `Internet` targets to `All active` or specific active interfaces via the `[Space]` submenu (non-destructive when an interface is later disabled).
+- **Factory Reset (`[X]` / `--reset`):** Resets `config.json` to factory defaults in-place while preserving `logs/outages.csv`.
+
+### Changed
+- **Rounded UI Cards & Responsive Layout:** Wrapped each active interface block (table + left-aligned `Latency (ms)` sparkline) and `Recent Activity` in `box.ROUNDED` (`dim`) panels, anchored the footer to the bottom across all views, centered option bars, and added responsive breakpoints (`>= 100`, `65–99`, `< 65` cols; 4-col to 2-col hotkey grid `< 95` cols; compact footer `< 88` cols).
+- **Unified `Internet` / `Service` Groups & Forms:** Merged `[R] Refs / DNS` into `[A] Add Host` / `[E] Edit Host` with a `Type` selector (`Service` / `Internet`), movable cursor (`←/→`, `Home`/`End`, `Del`) with horizontal scrolling, and strict `[Space]` (toggle/open) vs `[Enter]` (always save) key handling.
+- **Non-Exclusive `Default(OS)` Selection & Scrollable Dashboard:** `Default(OS)` can now be selected alongside physical NICs in `[I]`, displays `OS Routing` / `auto` instead of `disconnected`, and the main dashboard supports internal vertical scrolling (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`).
+
+### Fixed
+- Propagated CSV write/migration errors (`PermissionError`, etc.) to status warnings and `Recent Activity` instead of silently ignoring them.
+- Fixed `logs/outages.csv` `mode` (`VPN` / `Directa`) tracking from `initialize()` onward and eliminated column truncation on `Date` (`YYYY-MM-DD`) in `[H] History`.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

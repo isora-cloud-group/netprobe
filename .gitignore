@@ -15,5 +15,6 @@ dist/
 
 # Runtime config & logs
 config.json
+logs/
 outages.csv
 outages.csv.*

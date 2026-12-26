@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.2.0`)
+### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.3.0`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -32,7 +32,7 @@ flowchart LR
     SM --> Agg["Priority Aggregator (Internet > DNS > Site)"]
     Agg --> Audio["AudioEngine (Daemon WAV Queue)"]
     Agg --> TUI["Rich App Shell TUI (cli -> tui -> core -> models)"]
-    SM --> Log["OutageLogger (outages.csv, 5 MB Rotation)"]
+    SM --> Log["OutageLogger (logs/outages.csv, 5 MB Rotation)"]
 ```
 
 - **Strict layer decoupling:** `cli -> tui -> core -> models`. Zero `rich` imports exist outside `netprobe/tui/`.
@@ -46,14 +46,16 @@ flowchart LR
 
 | Key / Flag | Action |
 | :---: | :--- |
-| `A` | Open 5-field **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`). |
-| `E` | **Edit Host** (`[E]`) — modify any custom site with separated `Host/IP` and `Port`. |
-| `R` | **Refs / DNS** (`[R]`) — customize WAN reference targets, DNS domain, and DNS server IP (`dns_server`). |
-| `D` | Delete a custom site from monitoring and `config.json`. |
-| `I` | Open vertical checkbox **Interface Selector** (`↑/↓`, `Space`, `A`, `W`, `0/D`). |
+| `A` | Open unified **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Type: Service/Internet`, `Mute`, `Interfaces`). `[Space]` toggles/opens submenus, `[Enter]` always saves. |
+| `E` | **Edit Host** — unified picker for all `Service`, `Internet`, and `DNS` targets. |
+| `D` | Delete a custom `Service` target from monitoring and `config.json`. |
+| `I` | Open vertical checkbox **Interface Selector** (`↑/↓`, `Space`, `A`, `W`, `0/D`, `N`/`Tab` per-NIC alarm). Allows combining `Default(OS)` with physical NICs. |
+| `P` | Toggle **VPN Mode** (`Direct` vs `VPN` thresholds) with non-destructive OS-default confirmation when physical NICs are active. |
+| `H` | Open live-updating **Event History** (`↑/↓`, `PgUp`/`PgDn`, `[O]` Open in editor, `[C]` Archive & clear). |
 | `B` | Toggle alarm mode between **Continuity** and **Events**. |
 | `M` / `V` | Mute audio (`M`) or toggle solid header **Visual Alert** (`V`). |
-| `L` / `C` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), or exit cleanly (`Q`). |
+| `L` / `C` / `X` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), reset `config.json` (`X`), or exit cleanly (`Q`). |
+| `?` | In narrow terminals (`< 70` cols, compact sidecar mode), open the quick hotkey menu. |
 
 ### Synthesized Audio Signatures (16-bit PCM WAV, 10 ms Fade)
 
@@ -78,6 +80,7 @@ python -m netprobe --once                  # Run one probe cycle and exit
 python -m netprobe --list-interfaces       # List detected IPv4 network adapters
 python -m netprobe --interfaces wan        # Probe all WAN-capable adapters simultaneously
 python -m netprobe --lang en               # Override UI language (auto, en, es)
+python -m netprobe --reset                 # Reset config.json to factory defaults (keeps logs/)
 python -m netprobe --audit                 # Read-only AST/bytecode parity audit
 python -m netprobe --decompile ./audit_out # Export package sources, .dis bytecode, and SHA-256 manifest
 ```
@@ -86,11 +89,11 @@ python -m netprobe --decompile ./audit_out # Export package sources, .dis byteco
 
 ## 5. Configuration & Outage Log
 
-- **`config.json`:** Auto-generated with safe defaults if missing; corrupt fields trigger non-fatal warnings and fall back safely.
-- **`outages.csv`:** Operational session log (`timestamp,event,target,duration_s`) with `INTERRUPTED` recovery on abrupt shutdown and 5 MB rotation (`outages.csv.1`).
+- **`config.json`:** Auto-generated with safe defaults if missing; corrupt fields trigger non-fatal warnings and fall back safely. Resettable via `[X]` or `--reset` without deleting logs.
+- **`logs/outages.csv`:** Operational audit log (`timestamp,tz,interface,mode,target,protocol,host,port,event,duration_s`) recording every probe (TCP/ICMP/DNS) and state transition, with `INTERRUPTED` recovery, 5 MB rotation (`logs/outages.csv.1`), and safe archiving via `[C] Clear` in `[H] History` (`logs/outages_<start>_a_<end>.csv`).
 
 > [!NOTE]
-> `outages.csv` is an operational troubleshooting log for ISP escalation and internal diagnostics; it does not constitute certified SLA proof.
+> `logs/outages.csv` is an operational troubleshooting log for ISP escalation and internal diagnostics; it does not constitute certified SLA proof.
 
 ---
 

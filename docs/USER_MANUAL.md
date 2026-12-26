@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.2.0`)
+### Network Continuity Probe (`v1.3.0`)
 
 - **Component:** `netprobe` (CLI & Rich TUI Network Continuity Multimeter)
-- **Version:** `1.2.0`
+- **Version:** `1.3.0`
 - **License:** `Apache-2.0`
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
 - **AI Engineering:** Google Antigravity AI
@@ -86,11 +86,11 @@ Start the live dashboard:
 python -m netprobe
 ```
 
-- Press **`A`** to open the 5-field **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Mute on WAN outage`).
-- Press **`E`** to **Edit Host** and **`D`** to remove a custom site.
-- Press **`R`** to edit **WAN Reference Targets** or **DNS settings** (domain and optional custom `dns_server` IP).
-- Press **`B`** to toggle between **Continuity** (periodic reminder pulse while down) and **Events** (transitions only).
-- Press **`M`** to mute audio, **`V`** to toggle the solid header **Visual Alert**, **`L`** to switch `EN`/`ES`, **`C`** for credits, and **`Q`** to quit.
+- Press **`A`** to open the unified **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Type: Service/Internet`, `Mute`, `Interfaces`). Use **`Space`** to toggle options or open the active-interfaces submenu, and **`Enter`** to save from any field.
+- Press **`E`** to **Edit Host** (all `Service`, `Internet`, and `DNS` targets in one list) and **`D`** to remove a custom `Service` site.
+- Press **`H`** to open the live-updating **Event History** (`logs/outages.csv`) with `Date`, `Time`, `TZ`, `Interface`, `Mode`, `Target`, `Proto`, `Host`, `Port`, `Event / Status`, **`[O]`** to open in the OS default editor (with a fallback path modal on error), and **`[C]`** to archive to `logs/outages_<start>_a_<end>.csv` and start a clean log.
+- Press **`P`** to toggle **VPN Mode** (`Direct` vs `VPN` thresholds) and **`X`** (or `--reset`) to reset `config.json` to factory defaults while preserving `logs/`.
+- Press **`B`** to toggle between **Continuity** and **Events**, **`M`** to mute audio, **`V`** to toggle the solid header **Visual Alert**, **`L`** to switch `EN`/`ES`, **`C`** for credits, **`?`** in narrow terminals (`< 70` cols compact sidecar mode) for the quick menu, and **`Q`** to quit.
 
 ---
 
@@ -109,7 +109,7 @@ python -m netprobe --interfaces wan
 python -m netprobe --interfaces "Ethernet,Wi-Fi"
 ```
 
-Or press **`I`** inside the live TUI to open the vertical checkbox selector (`↑/↓`, `Space`, `A`, `W`, `0/D`).
+Or press **`I`** inside the live TUI to open the vertical checkbox selector (`↑/↓`, `Space`, `A`, `W`, `0/D`, and `N`/`Tab` to toggle alarms per interface; `Default(OS)` can be combined with physical NICs).
 
 ---
 

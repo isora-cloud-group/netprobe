@@ -14,7 +14,7 @@
 
 1. **Strict Layer Separation:** Dependency flow must remain `cli -> tui -> core -> models`. Zero `rich` imports are permitted outside `netprobe/tui/`.
 2. **Security Posture:** Never use `shell=True`, `eval`, or external telemetry. Validate all hosts and ports via `validate_host` / `validate_port`.
-3. **Resilient Config & Logs:** `config.json` parsing must never crash on corrupt input; `outages.csv` must preserve `timestamp,event,target,duration_s` and 5 MB rotation.
+3. **Resilient Config & Logs:** `config.json` parsing must never crash on corrupt input; `logs/outages.csv` must preserve the 10-column schema (`timestamp,tz,interface,mode,target,protocol,host,port,event,duration_s`), automatic migration of legacy rows, and 5 MB rotation.
 4. **Package Auditability:** Every Python module in `netprobe/` must pass `verify_package_parity()` (`--audit`).
 5. **Internationalization:** Source code, identifiers, filenames, config keys, CSV schemas, and repository documentation are strictly in English; UI strings support `en` and `es`.
 

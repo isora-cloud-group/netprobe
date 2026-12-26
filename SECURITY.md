@@ -3,7 +3,7 @@
 - **Repository:** `isora-cloud-group/netprobe`
 - **Security Operations:** `security@isora.com.co`
 - **General Contact:** `contact@isora.com.co`
-- **Revision:** `1.2.0`
+- **Revision:** `1.3.0`
 - **Status:** Active
 
 ---
@@ -12,7 +12,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `1.2.x` | :white_check_mark: |
+| `1.3.x` | :white_check_mark: |
+| `1.2.x` | :x: |
 | `1.1.x` | :x: |
 | `1.0.x` | :x: |
 
@@ -42,4 +43,4 @@ Voluntary, non-binding target response windows (no commercial SLA implied):
 
 - `netprobe` runs completely unprivileged, uses `shell=False` on all subprocesses, avoids `eval`/`exec`, and emits zero telemetry.
 - Use `python -m netprobe --audit` (read-only, zero disk writes) or `--decompile <dir>` to verify AST/bytecode parity and SHA-256 checksums before deploying binaries in restricted environments.
-- Treat `outages.csv` and `config.json` as internal operational artifacts; avoid committing environment-specific hostlists to public repositories.
+- Treat `logs/outages.csv` and `config.json` as internal operational artifacts; avoid committing environment-specific hostlists to public repositories.

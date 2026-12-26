@@ -405,10 +405,11 @@ def test_modify_site_and_separate_host_port_form(tmp_path: Path) -> None:
     )
     ui = np.UIState()
 
-    # Pressing E with no custom sites stays in normal mode with warning toast.
+    # Pressing E opens unified edit_pick (Internet refs + DNS) even with no Service sites, Esc cancels.
     assert np.handle_keypress("e", mon, ui) is False
+    assert ui.mode == "edit_pick"
+    assert np.handle_keypress("\x1b", mon, ui) is False
     assert ui.mode == "normal"
-    assert ui.message
 
     # Add site using separated Host/IP and Port fields: Host=10.10.10.50, Port=8443, Name=BillingAPI.
     assert np.handle_keypress("a", mon, ui) is False
@@ -459,7 +460,8 @@ def test_modify_site_and_separate_host_port_form(tmp_path: Path) -> None:
         assert np.handle_keypress(ch, mon, ui) is False
     assert np.handle_keypress("\t", mon, ui) is False  # cursor=3 (Protocol)
     assert np.handle_keypress(" ", mon, ui) is False   # ICMP
-    assert np.handle_keypress("\t", mon, ui) is False  # cursor=4 (Mute)
+    assert np.handle_keypress("\t", mon, ui) is False  # cursor=4 (Type)
+    assert np.handle_keypress("\t", mon, ui) is False  # cursor=5 (Mute)
     assert np.handle_keypress(" ", mon, ui) is False   # False
     assert np.handle_keypress("\r", mon, ui) is False
     assert ui.mode == "normal"
@@ -910,16 +912,19 @@ def test_interactive_interface_selection_hotkey_and_cli(tmp_path: Path) -> None:
     assert ui.iface_selected == {0}
     assert ui.message == ""
 
-    # Toggle row 1 on and back off to confirm Space works symmetrically, then select 1 and 2.
+    # Toggle row 1 on alongside row 0 (non-exclusive) and back off, then uncheck 0 and select 1 and 2.
     assert np.handle_keypress("DOWN", mon, ui) is False
     assert np.handle_keypress(" ", mon, ui) is False
-    assert ui.iface_selected == {1}
+    assert ui.iface_selected == {0, 1}
+    assert np.handle_keypress(" ", mon, ui) is False
+    assert ui.iface_selected == {0}
+    assert np.handle_keypress("UP", mon, ui) is False
     assert np.handle_keypress(" ", mon, ui) is False
     assert ui.iface_selected == set()
     assert np.handle_keypress("\r", mon, ui) is False
     assert ui.mode == "interfaces"
     assert ui.message
-    for k in (" ", "j", " "):
+    for k in ("DOWN", " ", "j", " "):
         assert np.handle_keypress(k, mon, ui) is False
     assert ui.iface_selected == {1, 2}
     assert ui.iface_cursor == 2

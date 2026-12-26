@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import os
 from pathlib import Path
 
 from netprobe.audio import AudioEngine
 from netprobe.audit import emit_windows_version_info, run_audit, run_decompile
 from netprobe.core.engine import ContinuityMonitor
-from netprobe.core.logging_csv import OutageLogger, load_config
+from netprobe.core.logging_csv import OutageLogger, load_config, save_config
 from netprobe.models import (
     APP_NAME,
     CONFIG_FILENAME,
+    DEFAULT_CONFIG,
+    LOG_DIR,
     LOG_FILENAME,
     SUPPORTED_LANGUAGES,
     VERSION,
@@ -26,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     base = get_base_dir()
     parser = argparse.ArgumentParser(description=f"{APP_NAME} - Network continuity multimeter")
     parser.add_argument("--config", type=Path, default=base / CONFIG_FILENAME, help="Path to config.json")
-    parser.add_argument("--log", type=Path, default=base / LOG_FILENAME, help="Path to outages.csv")
+    parser.add_argument("--log", type=Path, default=base / LOG_DIR / LOG_FILENAME, help="Path to logs/outages.csv")
     parser.add_argument("--once", action="store_true", help="Run a single probe cycle, print status, and exit")
     parser.add_argument(
         "--audit",
@@ -66,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="UI language override (auto, en, es)",
     )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset config.json to factory defaults (keeps outages.csv) and exit",
+    )
     parser.add_argument("--version", action="version", version=f"netprobe {VERSION}")
     args = parser.parse_args(argv)
 
@@ -75,6 +84,24 @@ def main(argv: list[str] | None = None) -> int:
         return run_audit()
     if args.decompile_dir is not None:
         return run_decompile(args.decompile_dir)
+    if args.reset:
+        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
+        prompt_cfg = (
+            "¿Restablecer config.json a los valores de fábrica? [s/N]: "
+            if cli_lang == "es"
+            else "Reset config.json to factory defaults? [y/N]: "
+        )
+        ans_cfg = input(prompt_cfg).strip().lower()
+        if ans_cfg not in ("s", "si", "sí", "y", "yes"):
+            print("Cancelado." if cli_lang == "es" else "Cancelled.")
+            return 0
+        err = save_config(args.config, copy.deepcopy(DEFAULT_CONFIG))
+        if err:
+            print(err)
+            return 1
+        from netprobe.models import tr
+        print(tr(cli_lang, "msg_reset_config"))
+        return 0
     if args.list_interfaces:
         from netprobe.tui.widgets import _print_interfaces_table
 
@@ -84,7 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     config, warnings = load_config(args.config)
     if args.interfaces is not None:
         config["interfaces"] = [s.strip() for s in args.interfaces.split(",") if s.strip()]
-    logger = OutageLogger(args.log)
+    legacy_log = base / LOG_FILENAME
+    if args.log == base / LOG_DIR / LOG_FILENAME and not args.log.exists() and legacy_log.exists():
+        try:
+            args.log.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(legacy_log, args.log)
+        except OSError:
+            pass
+    logger = OutageLogger(args.log, mode_fn=lambda: "VPN" if config.get("vpn_mode", False) else "Directa")
     logger.initialize()
     monitor_ref: list[ContinuityMonitor] = []
     audio = AudioEngine(
