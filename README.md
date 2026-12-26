@@ -11,7 +11,7 @@
 
 > **«The continuity multimeter for your internet.»**
 >
-> 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🎨 **[Design System](docs/DESIGN_SYSTEM.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
+> 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -81,7 +81,7 @@ flowchart LR
 ```text
 netprobe/
 ├── data/                  # Runtime data (config.json, .netprobe.key, daemon.json, netprobe.pid, logs/)
-├── docs/                  # USER_MANUAL.md & DESIGN_SYSTEM.md
+├── docs/                  # USER_MANUAL.md
 ├── netprobe/
 │   ├── core/              # engine.py, probes.py, interfaces.py, logging_csv.py, remote.py, daemon.py, installer.py
 │   ├── tui/               # textual_app.py, modals.py, widgets.py, theme.py, netprobe.tcss, compact.py, app.py

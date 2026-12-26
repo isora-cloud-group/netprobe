@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **User-Space Installer & Portable Mode (`netprobe/core/installer.py`):** Added unprivileged installation to `%LOCALAPPDATA%\Netprobe` (Windows `bin/netprobe.cmd`) and `~/.local/share/netprobe` (Linux/macOS `~/.local/bin/netprobe`), automatic replacement backups to `releases/v{old}` (with timestamp suffix on collisions, always stopping active daemon/client processes before replacing), safe user-level `PATH` registration (`HKCU\Environment` preserving `REG_EXPAND_SZ` + `WM_SETTINGCHANGE` on Windows; marked shell blocks on POSIX), clean uninstallation preserving `data/` and logs, `[N] Install` footer option in Portable Mode (placed before `[Q] Quit`), `Uninstall` + install status in `CreditsModal` in Installed Mode, and `--install`, `--uninstall`, and `--install-status` (`--status`) CLI flags.
-- **Centralized `data/` Runtime Directory & Auto-Migration:** Unified runtime state under `data/` (`data/config.json`, `data/.netprobe.key`, `data/logs/`) with non-destructive startup migration (`migrate_legacy_runtime_data`) from legacy root files, plus `docs/DESIGN_SYSTEM.md` organization and `requirements.txt` sync header.
+- **Centralized `data/` Runtime Directory & Auto-Migration:** Unified runtime state under `data/` (`data/config.json`, `data/.netprobe.key`, `data/logs/`) with non-destructive startup migration (`migrate_legacy_runtime_data`) from legacy root files, plus `requirements.txt` sync header.
 
 ### Fixed
 - Fixed `UnboundLocalError` on `tr` in `netprobe/cli.py` when running `--install`, and audited all CLI flags with safe fallbacks.
@@ -114,7 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Replaced `rounds`/`ROUNDED` inner sub-panels with flat `Rule` dividers to fit standard 28–30 row terminals cleanly.
-- Updated `README.md` and added `docs/USER_MANUAL.md`, `CHANGELOG.md`, `SECURITY.md`, `CLAUDE.md`, and `.cursorrules` per ICG Documentation Style Guide.
+- Updated `README.md` and added `docs/USER_MANUAL.md`, `CHANGELOG.md`, `SECURITY.md`, `CLAUDE.md`, and `.cursorrules`.
 
 ## [1.0.0] - 2026-12-25
 
