@@ -1014,11 +1014,10 @@ def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> 
             await pilot.pause()
             assert app.screen.focused is not None and app.screen.focused.id == "btn-cli-conn"
             await pilot.press("enter")
-            for _ in range(15):
-                await pilot.pause()
-                if not isinstance(app.screen, ClientConnectModal):
-                    break
+            deadline = time.monotonic() + 4.0
+            while (isinstance(app.screen, ClientConnectModal) or not app._view_remote) and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
+                await pilot.pause()
             assert not isinstance(app.screen, ClientConnectModal)
             assert app._view_remote is True
 
@@ -2728,6 +2727,10 @@ def test_history_modal_preserves_horizontal_scroll_on_live_refresh(tmp_path: Pat
             modal = app.screen
             assert isinstance(modal, HistoryModal)
             tbl = modal.query_one("#history-table", DataTable)
+            deadline = time.monotonic() + 5.0
+            while tbl.row_count < 1 and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                await pilot.pause()
             tbl.scroll_to(x=20, animate=False)
             await pilot.pause()
             saved_x = float(tbl.scroll_x)
