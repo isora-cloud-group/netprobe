@@ -623,6 +623,88 @@ class ResetConfirmModal(ModalNavMixin[bool]):
             self.dismiss(False)
 
 
+class BackgroundConfirmModal(ModalNavMixin[bool]):
+    """Confirm detaching Netprobe to background daemon mode (safe default focus on Cancel)."""
+
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self.lang = lang
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "bg_confirm_title"), classes="modal-title")
+            yield Static(tr(self.lang, "bg_confirm_body"), classes="modal-body-text")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "bg_btn_confirm")), id="btn-yes", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "btn-yes")
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("s", "y"):
+            event.stop()
+            self.dismiss(True)
+        elif event.key in ("escape", "n"):
+            event.stop()
+            self.dismiss(False)
+        elif event.key == "enter":
+            focused = self.focused
+            event.stop()
+            self.dismiss(focused is not None and focused.id == "btn-yes")
+
+
+class DaemonQuitModal(ModalNavMixin[str | None]):
+    """3-option exit modal when attached to a background daemon (safe focus on Return to background)."""
+
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self.lang = lang
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box modal-actions"):
+            yield Static(tr(self.lang, "daemon_quit_title"), classes="modal-title")
+            yield Static(tr(self.lang, "daemon_quit_body"), classes="modal-hint")
+            with Vertical(classes="action-menu-list"):
+                yield Button(tr(self.lang, "daemon_quit_bg"), id="dq-bg", classes="action-menu-btn")
+                yield Button(tr(self.lang, "daemon_quit_stop"), id="dq-stop", classes="action-menu-btn")
+                yield Button(tr(self.lang, "btn_cancel"), id="dq-cancel", classes="action-menu-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#dq-bg", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "dq-bg":
+            self.dismiss("bg")
+        elif bid == "dq-stop":
+            self.dismiss("stop")
+        else:
+            self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "q"):
+            event.stop()
+            self.dismiss(None)
+        elif event.key == "enter":
+            focused = self.focused
+            if isinstance(focused, Button):
+                event.stop()
+                if focused.id == "dq-bg":
+                    self.dismiss("bg")
+                elif focused.id == "dq-stop":
+                    self.dismiss("stop")
+                else:
+                    self.dismiss(None)
+
+
 class InstallConfirmModal(ModalNavMixin[bool]):
     """Confirm installing or replacing Netprobe in user space (safe default focus on Cancel)."""
 

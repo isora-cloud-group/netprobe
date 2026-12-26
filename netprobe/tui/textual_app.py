@@ -19,6 +19,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from netprobe.core.daemon import spawn_detached_daemon
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.installer import get_install_status, install_netprobe, uninstall_netprobe
 from netprobe.core.remote import fetch_remote_status
@@ -35,9 +36,11 @@ from netprobe.models import (
 )
 from netprobe.tui.modals import (
     AlarmConfigModal,
+    BackgroundConfirmModal,
     ClientConnectModal,
     ConnectedClientsModal,
     CreditsModal,
+    DaemonQuitModal,
     DnsFormModal,
     GeneratedTokenModal,
     HistoryModal,
@@ -93,7 +96,7 @@ _HOTKEY_DEFS: tuple[tuple[str, str, str, str], ...] = (
     ("q", "[Q]", "hk_q", "tip_q"),
 )
 
-_TOOLTIP_BADGE_ACTIONS = frozenset({"t", "b", "p", "i", "s", "k", "r"})
+_TOOLTIP_BADGE_ACTIONS = frozenset({"t", "b", "p", "i", "s", "k", "r", "g", "n"})
 
 
 class HelpModal(ModalNavMixin[None]):
@@ -178,10 +181,13 @@ class NetprobeApp(App[None]):
         self,
         monitor: ContinuityMonitor,
         auto_start_worker: bool = True,
+        attach_alert: bool = False,
     ) -> None:
         super().__init__()
         self.monitor = monitor
         self._auto_start_worker = auto_start_worker
+        self._attach_alert = attach_alert
+        self._is_daemon_client = bool(getattr(monitor, "is_daemon_client", False))
         self._stop_event = threading.Event()
         self._mon_thread: threading.Thread | None = None
         self._snap: dict[str, Any] = monitor.get_snapshot()
@@ -247,10 +253,13 @@ class NetprobeApp(App[None]):
         return tr(lang, key_name), tr(lang, tip_key)
 
     def _visible_hotkeys(self) -> tuple[tuple[str, str, str, str], ...]:
-        if not self._is_portable:
-            return _HOTKEY_DEFS
-        # Insert [N] Install right before [Q] Quit in portable mode
-        return _HOTKEY_DEFS[:-1] + (("n", "[N]", "hk_n", "tip_n"), _HOTKEY_DEFS[-1])
+        items = list(_HOTKEY_DEFS[:-1])
+        if not self._is_daemon_client:
+            items.append(("g", "[G]", "hk_g", "tip_g"))
+        if self._is_portable:
+            items.append(("n", "[N]", "hk_n", "tip_n"))
+        items.append(_HOTKEY_DEFS[-1])
+        return tuple(items)
 
     def _hotkey_layout(self, lang: str, width: int) -> tuple[int, int, dict[int, int]]:
         """Compute vertical-fill columns (max 3 rows per col on wide/medium) and max width per column."""
@@ -384,6 +393,17 @@ class NetprobeApp(App[None]):
             self._mon_thread.start()
         self.set_interval(0.5, self._tick_ui)
         self.set_interval(1.0, self._tick_clock)
+        if self._attach_alert:
+            self._trigger_attach_alert_cue()
+
+    def _trigger_attach_alert_cue(self) -> None:
+        if not bool(self.monitor.config.get("audio_enabled", True)):
+            return
+        snap = self._snap
+        if snap.get("internet_status") == "DOWN" or snap.get("dns_alert"):
+            self.monitor.audio.enqueue("INTERNET_DOWN")
+        elif self._down_custom_sites():
+            self.monitor.audio.enqueue("SITE_DOWN")
 
     def on_unmount(self) -> None:
         self._stop_event.set()
@@ -392,7 +412,8 @@ class NetprobeApp(App[None]):
         self.monitor.remote_manager.stop_all()
         if self._auto_start_worker:
             self.monitor.audio.stop()
-            self.monitor.logger.record("PROGRAM_STOP", "SYSTEM", "")
+            if not self._is_daemon_client:
+                self.monitor.logger.record("PROGRAM_STOP", "SYSTEM", "")
 
     def _monitor_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -654,7 +675,9 @@ class NetprobeApp(App[None]):
         is_compact = width < 70
         self.set_class(is_compact, "compact-mode")
         grid = self.query_one("#hotkeys-grid", Grid)
+        num_cols, _rows, _widths = self._hotkey_layout(self.monitor.language, width)
         grid.set_class(not is_compact and width < 95, "cols-2")
+        grid.set_class(not is_compact and width >= 95 and num_cols >= 5, "cols-5")
 
     def on_resize(self, event: events.Resize) -> None:
         self._apply_responsive_classes(event.size.width)
@@ -1242,7 +1265,36 @@ class NetprobeApp(App[None]):
     def _trigger_action(self, action: str) -> None:
         lang = self.monitor.language
         if action == "q":
+            if self._is_daemon_client:
+                def _after_dq(choice: str | None) -> None:
+                    if choice == "bg":
+                        self.exit()
+                    elif choice == "stop":
+                        if hasattr(self.monitor, "stop_daemon"):
+                            self.monitor.stop_daemon()
+                        self.exit()
+                self.push_screen(DaemonQuitModal(lang), _after_dq)
+                return
             self.exit()
+        elif action == "g" and not self._is_daemon_client:
+            def _after_bg(confirmed: bool | None) -> None:
+                if not confirmed:
+                    return
+                self.show_loading(tr(lang, "loading_generic"))
+                def _do_spawn() -> tuple[bool, str]:
+                    ok, err, _st = spawn_detached_daemon()
+                    return ok, err
+                def _on_spawned(res: tuple[bool, str]) -> None:
+                    self.hide_loading()
+                    if not self.is_mounted:
+                        return
+                    ok, err = res
+                    if ok:
+                        self.exit()
+                    else:
+                        self._set_toast(tr(lang, "bg_daemon_failed", detail=err), severity="error")
+                self.run_worker(lambda: self.call_from_thread(_on_spawned, _do_spawn()), thread=True)
+            self.push_screen(BackgroundConfirmModal(lang), _after_bg)
         elif action == "t":
             def _on_targets_changed(msg: str, severity: str = "information") -> None:
                 self._snap = self.monitor.get_snapshot()
@@ -1530,7 +1582,7 @@ class NetprobeApp(App[None]):
         elif key == "f1":
             event.stop()
             self._trigger_action("f1")
-        elif key in ("t", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r") or (key == "n" and self._is_portable):
+        elif key in ("t", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r") or (key == "n" and self._is_portable) or (key == "g" and not self._is_daemon_client):
             event.stop()
             self._trigger_action(key)
         elif key in ("up", "down", "pageup", "pagedown", "home", "end"):

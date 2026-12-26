@@ -235,6 +235,11 @@ Screen {
     padding: 0 1;
 }
 
+#hotkeys-grid.cols-5 {
+    grid-size: 5 3;
+    height: 3;
+}
+
 #hotkeys-grid.cols-2 {
     grid-size: 2 6;
     height: 6;

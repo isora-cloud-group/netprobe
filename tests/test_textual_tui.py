@@ -1950,3 +1950,90 @@ def test_legacy_runtime_data_migration_to_data_dir(tmp_path: Path) -> None:
     (base / "config.json").write_text('{"language":"en"}', encoding="utf-8")
     migrate_legacy_runtime_data(base, data_dir)
     assert (data_dir / "config.json").read_text(encoding="utf-8") == '{"language":"es"}'
+
+
+def test_daemon_pid_cleanup_ipc_and_antiloop(tmp_path: Path) -> None:
+    from netprobe.core.daemon import (
+        DaemonOutageWatcher,
+        NetprobeDaemon,
+        cleanup_stale_daemon_files,
+        ipc_request,
+        write_daemon_files,
+    )
+
+    data_dir = tmp_path / "data"
+    # 1) Stale PID & daemon.json are cleaned up safely when process is dead
+    write_daemon_files(data_dir, pid=999999, port=59999, token="stale-tok")
+    assert (data_dir / "netprobe.pid").is_file()
+    assert cleanup_stale_daemon_files(data_dir) is None
+    assert not (data_dir / "netprobe.pid").exists()
+    assert not (data_dir / "daemon.json").exists()
+
+    # 2) Live NetprobeDaemon IPC: ping, get_state, attach_ui, detach_ui, unauthorized rejection, stop_daemon
+    mon, _ = _make_monitor(tmp_path / "daemon_mon", config_overrides={"language": "es"})
+    mon.run_cycle()
+    reopen_calls: list[int] = []
+    daemon = NetprobeDaemon(mon, data_dir, on_alert_reopen=lambda: reopen_calls.append(1))
+    daemon.start()
+    try:
+        assert (data_dir / "netprobe.pid").is_file()
+        assert (data_dir / "daemon.json").is_file()
+        assert cleanup_stale_daemon_files(data_dir) is not None
+
+        unauth = ipc_request(daemon.port, "wrong-token", "ping")
+        assert unauth["ok"] is False
+
+        st_resp = ipc_request(daemon.port, daemon.token, "get_state")
+        assert st_resp["ok"] is True and st_resp["ui_attached"] is False
+
+        att = ipc_request(daemon.port, daemon.token, "attach_ui")
+        assert att["ok"] is True and daemon.ui_attached is True
+
+        det = ipc_request(daemon.port, daemon.token, "detach_ui")
+        assert det["ok"] is True and daemon.ui_attached is False
+    finally:
+        ipc_request(daemon.port, daemon.token, "stop_daemon")
+        daemon.stop()
+
+    assert not (data_dir / "netprobe.pid").exists()
+    assert not (data_dir / "daemon.json").exists()
+
+    # 3) Anti-loop watcher fires at most once per outage episode and resets on recovery
+    watcher = DaemonOutageWatcher()
+    down_snap = {"internet_status": "DOWN", "dns_alert": False, "interfaces": [], "custom_sites": []}
+    up_snap = {"internet_status": "UP", "dns_alert": False, "interfaces": [], "custom_sites": []}
+    assert watcher.evaluate(down_snap, ui_attached=False) is True
+    assert watcher.evaluate(down_snap, ui_attached=False) is False  # same outage -> no loop
+    assert watcher.evaluate(up_snap, ui_attached=False) is False    # recovered -> resets
+    assert watcher.evaluate(down_snap, ui_attached=False) is True   # new outage -> fires again
+
+
+def test_tui_background_and_daemon_quit_modals(tmp_path: Path) -> None:
+    from netprobe.tui.modals import BackgroundConfirmModal, DaemonQuitModal
+
+    mon, _ = _make_monitor(tmp_path / "bg_tui", config_overrides={"language": "es"})
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            # [G] opens BackgroundConfirmModal with safe focus on Cancel
+            assert "Segundo plano" in str(app.query_one("#hk-g").label)
+            await pilot.click("#hk-g")
+            await pilot.pause()
+            assert isinstance(app.screen, BackgroundConfirmModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-cancel"
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # Simulate daemon-attached client -> [Q] opens DaemonQuitModal (safe focus on Return to background)
+            app._is_daemon_client = True
+            await pilot.press("q")
+            await pilot.pause()
+            assert isinstance(app.screen, DaemonQuitModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "dq-bg"
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, DaemonQuitModal)
+
+    asyncio.run(_run())
