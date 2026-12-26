@@ -238,25 +238,39 @@ jobs:
               $uploadJson = $rawUpload | ConvertFrom-Json
               $analysisId = $uploadJson.data.id
               Write-Host "VirusTotal analysis ID ($Label): $analysisId"
-              $summary = "Submitted to VirusTotal (analysis queued; check link for live results)"
-              for ($i = 0; $i -lt 3; $i++) {
-                Start-Sleep -Seconds 15
+              $vtSummary = $null
+              for ($i = 0; $i -lt 15; $i++) {
+                Start-Sleep -Seconds 20
                 $analysis = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers @{ "x-apikey" = $env:VT_API_KEY } -Method Get
                 $status = $analysis.data.attributes.status
+                Write-Host "VirusTotal poll $($i + 1)/15 ($Label): status=$status"
                 if ($status -eq "completed") {
                   $st = $analysis.data.attributes.stats
-                  $flagged = [int]$st.malicious + [int]$st.suspicious
-                  $total = [int]$st.malicious + [int]$st.suspicious + [int]$st.undetected + [int]$st.harmless
-                  $summary = "$flagged/$total engines flagged (completed)"
-                  Write-Host "VirusTotal result ($Label): $summary"
+                  $mal = [int]$st.malicious
+                  $susp = [int]$st.suspicious
+                  $flagged = $mal + $susp
+                  $total = $mal + $susp + [int]$st.undetected + [int]$st.harmless
+                  $vtSummary = "$flagged/$total engines flagged (completed)"
+                  Write-Host "VirusTotal result ($Label): $vtSummary"
+                  if ($flagged -gt 0) {
+                    $results = $analysis.data.attributes.results.PSObject.Properties
+                    foreach ($prop in $results) {
+                      if ($prop.Value.category -in @("malicious", "suspicious")) {
+                        Write-Host "::error::VirusTotal ($Label) flagged by $($prop.Name): [$($prop.Value.category)] $($prop.Value.result)"
+                      }
+                    }
+                    throw "Deployment canceled: VirusTotal detected $flagged threat(s) in $Label ($vtSummary)."
+                  }
                   break
                 }
               }
+              if (-not $vtSummary) {
+                throw "Deployment canceled: VirusTotal analysis for $Label did not complete within 5 minutes."
+              }
             } catch {
-              Write-Warning "VirusTotal upload/check ($Label) encountered a non-fatal error: $($_.Exception.Message)"
-              $summary = "Uploaded/queued (check VirusTotal link for live report)"
+              throw "VirusTotal security gate failed for $($Label): $($_.Exception.Message)"
             }
-            return $summary
+            return $vtSummary
           }
 
           if (-not $env:VT_API_KEY) {
