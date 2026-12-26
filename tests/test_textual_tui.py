@@ -1,4 +1,4 @@
-"""Tests for v1.5.0 core fixes, Client/Server mode, and Textual TUI / mouse support."""
+"""Tests for v1.6.0 user-space installer, Client/Server mode, and Textual TUI / mouse support."""
 
 from __future__ import annotations
 

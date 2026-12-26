@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Client/Server Mode, Audio/Visual Alerts & SecOps Audit (`v1.5.0`)
+### Modular Network Continuity Multimeter with Client/Server Mode, Audio/Visual Alerts & SecOps Audit (`v1.6.0`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)

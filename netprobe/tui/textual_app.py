@@ -1,4 +1,4 @@
-"""Main Textual application for Netprobe v1.5.0 with full mouse and keyboard support."""
+"""Main Textual application for Netprobe v1.6.0 with full mouse and keyboard support."""
 
 from __future__ import annotations
 
