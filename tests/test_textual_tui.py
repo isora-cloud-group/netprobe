@@ -3105,3 +3105,101 @@ def test_visual_alert_banner_blink_priority_tokens_and_recovery(tmp_path: Path) 
             assert not header.has_class("alert-blink")
 
     asyncio.run(_run())
+
+
+def test_embeddable_runtime_daemon_resolution_and_pythonpath(tmp_path: Path) -> None:
+    import os
+
+    from netprobe.core import daemon as daemon_mod
+    from netprobe.core.installer import get_data_dir
+
+    app_root = tmp_path / "Netprobe"
+    rt_dir = app_root / "runtime"
+    sp_dir = app_root / "site-packages"
+    rt_dir.mkdir(parents=True)
+    sp_dir.mkdir(parents=True)
+    py_exe = rt_dir / "python.exe"
+    pyw_exe = rt_dir / "pythonw.exe"
+    pth_file = rt_dir / "python313._pth"
+    py_exe.write_bytes(b"")
+    pyw_exe.write_bytes(b"")
+    pth_content = "python313.zip\n.\n"
+    pth_file.write_text(pth_content, encoding="utf-8")
+
+    # _choose_windows_pythonw prefers runtime/pythonw.exe
+    assert Path(daemon_mod._choose_windows_pythonw(app_root)) == pyw_exe
+
+    # _build_pythonpath_env prepends APP_ROOT and site-packages while preserving existing PYTHONPATH
+    env = {"PYTHONPATH": r"C:\custom\lib"}
+    daemon_mod._build_pythonpath_env(app_root, env)
+    parts = env["PYTHONPATH"].split(os.pathsep)
+    assert parts[0] == str(app_root.resolve())
+    assert parts[1] == str(sp_dir.resolve())
+    assert parts[2] == r"C:\custom\lib"
+
+    # _build_python_module_cmd uses inline bootstrap under embeddable layout so ._pth is untouched
+    cmd = daemon_mod._build_python_module_cmd(str(py_exe), app_root, ["--daemon"])
+    assert cmd[0] == str(py_exe)
+    assert cmd[1] == "-c"
+    assert "runpy.run_module('netprobe'" in cmd[2]
+    assert cmd[3:] == ["--daemon"]
+
+    if os.name == "nt":
+        attach_argv, _ = daemon_mod._resolve_console_attach_command(app_root)
+        assert attach_argv[0] == str(py_exe.resolve())
+        assert attach_argv[1] == "-c"
+        assert attach_argv[-1] == "--attach-alert"
+
+    # Ensure python313._pth was never modified
+    assert pth_file.read_text(encoding="utf-8") == pth_content
+
+    # All-Users Program Files install falls back to per-user install data/ dir
+    if os.name == "nt" and os.environ.get("ProgramFiles"):
+        pf_install = Path(os.environ["ProgramFiles"]) / "Netprobe"
+        user_inst = tmp_path / "LocalNetprobe"
+        assert get_data_dir(base_dir=pf_install, install_dir=user_inst) == user_inst.resolve() / "data"
+
+
+def test_v1_8_packaging_files_and_workflow_structure() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    launcher = repo_root / "packaging" / "netprobe.cmd"
+    iss = repo_root / "packaging" / "installer.iss"
+    wf = repo_root / ".github" / "workflows" / "release.yml"
+    gitignore = repo_root / ".gitignore"
+
+    assert launcher.is_file()
+    launcher_txt = launcher.read_text(encoding="utf-8")
+    assert r"%APP_ROOT%\runtime\python.exe" in launcher_txt
+    assert "PYTHONPATH" in launcher_txt
+    assert "site-packages" in launcher_txt
+    assert "runpy.run_module('netprobe'" in launcher_txt
+    assert "> " not in launcher_txt  # never redirect/write files into runtime/
+
+    assert iss.is_file()
+    iss_txt = iss.read_text(encoding="utf-8")
+    assert "AppName=Netprobe" in iss_txt
+    assert "AppPublisher=Isora Cloud Group" in iss_txt
+    assert "DisableDirPage=no" in iss_txt
+    assert "PrivilegesRequired=lowest" in iss_txt
+    assert "PrivilegesRequiredOverridesAllowed=dialog" in iss_txt
+    assert "OutputBaseFilename=Netprobe-Setup" in iss_txt
+    assert "RegWriteExpandStringValue" in iss_txt
+    assert 'Name: "{app}\\data"' not in iss_txt
+    import re
+
+    code_section = iss_txt.split("[Code]", 1)[1].lower()
+    assert len(re.findall(r"\bbegin\b", code_section)) == len(re.findall(r"\bend\b", code_section))
+
+    assert wf.is_file()
+    wf_txt = wf.read_text(encoding="utf-8")
+    assert "windows-latest" in wf_txt
+    assert "workflow_dispatch" in wf_txt
+    assert "embed-amd64.zip" in wf_txt
+    assert "uv.lock" in wf_txt
+    assert "uv export --frozen" in wf_txt
+    assert "Netprobe-Setup.exe" in wf_txt
+    assert "Netprobe-Setup.exe.sha256" in wf_txt
+    assert "generate_release_notes: true" in wf_txt
+
+    gi_lines = [ln.strip() for ln in gitignore.read_text(encoding="utf-8").splitlines()]
+    assert "uv.lock" not in gi_lines

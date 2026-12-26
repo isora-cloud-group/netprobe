@@ -95,16 +95,42 @@ def is_installed_runtime(
         return False
 
 
+def _is_under_program_files(path: Path) -> bool:
+    """Return True when path lives inside Windows Program Files directories."""
+    norm = str(path.resolve()).rstrip("\\/").lower()
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+        root = os.environ.get(var, "").strip()
+        if not root:
+            continue
+        r_norm = str(Path(root).resolve()).rstrip("\\/").lower()
+        if norm == r_norm or norm.startswith(r_norm + "\\"):
+            return True
+    return False
+
+
 def get_data_dir(
     base_dir: Path | None = None,
     install_dir: Path | None = None,
 ) -> Path:
-    """Return the centralized runtime data directory (<install_dir>/data or <base_dir>/data)."""
+    """Return the centralized runtime data directory (<install_dir>/data or <base_dir>/data).
+
+    For All-Users Windows installs under Program Files (or non-writable base dirs),
+    fall back to the per-user install data directory (%LOCALAPPDATA%\\Netprobe\\data).
+    """
     cur = (base_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir()).resolve()
     if is_installed_runtime(cur, inst):
         return inst / "data"
-    return cur / "data"
+    if os.name == "nt" and _is_under_program_files(cur):
+        return inst / "data"
+    candidate = cur / "data"
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+    except PermissionError:
+        return inst / "data"
+    except OSError:
+        return candidate
+    return candidate
 
 
 def migrate_legacy_runtime_data(base_dir: Path, data_dir: Path) -> list[str]:
