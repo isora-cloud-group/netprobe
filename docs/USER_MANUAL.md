@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.4.1-beta.1`)
+### Network Continuity Probe (`v1.4.0`)
 
-- **Component:** `netprobe` (CLI & Rich TUI Network Continuity Multimeter)
-- **Version:** `1.4.1-beta.1`
+- **Component:** `netprobe` (CLI & Textual TUI Network Continuity Multimeter)
+- **Version:** `1.4.0`
 - **License:** `Apache-2.0`
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
 - **AI Engineering:** Google Antigravity AI
@@ -24,7 +24,7 @@
 
 ## 1. Prerequisites
 
-- **From source:** Python `3.10+` and `rich>=13.0.0`.
+- **From source:** Python `3.10+`, `rich>=13.0.0`, and `textual>=0.80.0`.
 - **Standalone binary:** Windows 10/11 (`netprobe.exe`) or Ubuntu 22.04/24.04 (`netprobe-ubuntu-amd64`).
 - **Linux audio (optional):** `paplay` (PulseAudio/PipeWire) or `aplay` (ALSA). If unavailable, `netprobe` automatically activates Visual Flash Mode.
 

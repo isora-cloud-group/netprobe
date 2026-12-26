@@ -21,7 +21,7 @@ from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.logging_csv import OutageLogger, save_config
 from netprobe.models import DEFAULT_CONFIG, CheckResult, NetworkInterface
 from netprobe.tui.modals import ActiveInterfacesModal, HistoryModal, HostFormModal, InterfacesModal, QuickMenuModal
-from netprobe.tui.textual_app import NetprobeApp
+from netprobe.tui.textual_app import HelpModal, NetprobeApp
 
 
 class _FakeAudio:
@@ -238,19 +238,22 @@ def test_textual_history_sort_live_reload_and_archive(tmp_path: Path) -> None:
             modal = app.screen
             tbl = modal.query_one("#history-table")
             assert tbl.row_count == 2
+            assert "2 registros" in str(modal.query_one("#history-title").content)
+            assert not any("Ordenar" in str(w.content) or "Sort" in str(w.content) for w in modal.query(".modal-hint"))
 
             # Live reload detects new entry appended to CSV
             mon.logger.record("OK 19 ms", "Quad9", "", interface="Ethernet 2", mode="Directa", protocol="TCP", host="9.9.9.9", port="443")
             modal._reload_if_changed(force=False)
             await pilot.pause()
             assert tbl.row_count == 3
+            assert "3 registros" in str(modal.query_one("#history-title").content)
 
             # Sort by target column
             modal._sort_col = "target"
             modal._sort_reverse = False
             modal._render_rows()
             await pilot.pause()
-            first_row_target = tbl.get_row_at(0)[5]
+            first_row_target = tbl.get_row_at(0)[4]
             assert first_row_target == "Alpha"
 
             # Archive & clear via [C] + confirm
@@ -261,6 +264,11 @@ def test_textual_history_sort_live_reload_and_archive(tmp_path: Path) -> None:
             archived_files = list(mon.logger.path.parent.glob("outages_*_a_*.csv"))
             assert len(archived_files) == 1
             assert len(mon.logger.read_history()) == 0
+            assert "0 registros" in str(modal.query_one("#history-title").content)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert modal._poll_timer is None
 
     asyncio.run(_run())
 
@@ -384,7 +392,12 @@ def test_textual_vpn_selected_down_matches_v1_3_alert_and_visual_banner(tmp_path
             Console(file=buf, width=112, force_terminal=False).print(app._build_diag_bar())
             diag_txt = buf.getvalue()
             assert "ALERTA DE RED: 2/2 INTERFACES CAÍDAS" in diag_txt
-            assert "[FAIL]" in diag_txt
+            assert "Ethernet 2, Wi-Fi" in diag_txt
+            card_buf = io.StringIO()
+            Console(file=card_buf, width=112, force_terminal=False).print(
+                app._build_iface_renderable(mon.get_snapshot()["interfaces"][0])
+            )
+            assert "[FAIL]" in card_buf.getvalue()
             assert "[VPN]" not in diag_txt
             assert app.query_one("#shell-header").has_class("alert-down")
             assert "CAÍDA DE RED" in str(app.query_one("#header-alert-text").render())
@@ -501,5 +514,331 @@ def test_textual_braille_chart_and_edit_site_save(tmp_path: Path) -> None:
             await pilot.click("#btn-save")
             await pilot.pause()
             assert mon.config["custom_sites"][0]["name"] == "Web 2"
+
+    asyncio.run(_run())
+
+
+def test_audio_cadence_single_tone_gap_and_interruptible_stop() -> None:
+    from netprobe.audio import _split_cadence_steps
+    from netprobe.models import TONES
+
+    active, gap_ms = _split_cadence_steps(TONES["INTERNET_DOWN"])
+    assert active == [(880, 120), (0, 80), (622, 160)]
+    assert gap_ms == 60
+
+    played: list[tuple[int, int]] = []
+    engine = AudioEngine(player_fn=lambda f, d, w="sine": (played.append((f, d)) or True), check_on_init=False)
+    engine.start()
+    engine.enqueue("INTERNET_DOWN")
+    time.sleep(0.15)
+    t0 = time.monotonic()
+    engine.stop()
+    assert (time.monotonic() - t0) < 0.5
+    assert (880, 120) in played
+    assert (622, 160) in played
+
+
+def test_textual_service_down_amber_banner_vs_network_down_red_banner(tmp_path: Path) -> None:
+    async def _run() -> None:
+        def checker_svc_down(h, p, m, t, iface=None):
+            if h == "123.com":
+                return CheckResult("NO_RESPONSE", None, "dns failure")
+            return CheckResult("OPEN", 15.0, "")
+
+        mon, _audio = _make_monitor(
+            tmp_path,
+            checker_fn=checker_svc_down,
+            config_overrides={
+                "visual_mode": True,
+                "language": "es",
+                "custom_sites": [
+                    {
+                        "name": "Example",
+                        "host": "123.com",
+                        "port": 443,
+                        "method": "tcp",
+                        "mute_when_internet_down": True,
+                        "interfaces": [],
+                    }
+                ],
+            },
+        )
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 32)) as pilot:
+            await pilot.pause()
+            hdr = app.query_one("#shell-header")
+            alert_txt = str(app.query_one("#header-alert-text").render())
+            assert hdr.has_class("alert-service-down")
+            assert not hdr.has_class("alert-down")
+            assert "SERVICIO CAÍDO" in alert_txt
+            assert "Example (123.com:443)" in alert_txt
+            assert hdr.region.height == 4
+
+    asyncio.run(_run())
+
+
+def test_textual_full_i18n_switching_and_ctrl_c_quit_toast(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mon, _audio = _make_monitor(
+            tmp_path,
+            checker_fn=lambda h, p, m, t, iface=None: CheckResult("NO_RESPONSE", None, "no response"),
+            config_overrides={"visual_mode": True, "language": "es"},
+        )
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        notified: list[tuple[str, str]] = []
+        orig_notify = app.notify
+
+        def _cap_notify(message: str, *, title: str | None = None, **kwargs):
+            notified.append((title or "", message))
+            return orig_notify(message, title=title, **kwargs)
+
+        app.notify = _cap_notify  # type: ignore[method-assign]
+        async with app.run_test(size=(120, 32)) as pilot:
+            await pilot.pause()
+            assert "CAÍDA DE RED" in str(app.query_one("#header-alert-text").render())
+            assert "Agregar Host" in str(app.query_one("#hk-a").render())
+
+            # Ctrl+C triggers Spanish quit toast
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert any("¿Deseas salir?" in t and "Ctrl+Q" in m for t, m in notified)
+
+            # Switch to English via [L]
+            notified.clear()
+            await pilot.click("#hk-l")
+            await pilot.pause()
+            assert mon.language == "en"
+            assert "NETWORK OUTAGE" in str(app.query_one("#header-alert-text").render())
+            assert "Add Host" in str(app.query_one("#hk-a").render())
+
+            # Ctrl+C now triggers English quit toast
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert any("Do you want to quit?" in t and "Ctrl+Q" in m for t, m in notified)
+
+    asyncio.run(_run())
+
+
+def test_textual_tooltips_help_modal_and_max_two_toasts(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 32)) as pilot:
+            await pilot.pause()
+            # Native tooltips populated in Spanish and switch to English with [L]
+            btn_b = app.query_one("#hk-b")
+            btn_a = app.query_one("#hk-a")
+            btn_l = app.query_one("#hk-l")
+            assert "ⓘ" in str(btn_a.render())
+            assert "ⓘ" in str(app.query_one("#hk-e").render())
+            assert "ⓘ" in str(app.query_one("#hk-d").render())
+            assert "ⓘ" in str(btn_b.render())
+            assert "ⓘ" not in str(btn_l.render())
+            assert "ⓘ" not in str(app.query_one("#hk-q").render())
+            assert btn_b.tooltip and "Continuidad" in str(btn_b.tooltip)
+            assert btn_a.tooltip and "Servicio" in str(btn_a.tooltip)
+            await pilot.click("#hk-l")
+            await pilot.pause()
+            assert btn_b.tooltip and "Continuity" in str(btn_b.tooltip)
+            assert btn_a.tooltip and "Service" in str(btn_a.tooltip)
+
+            # [?] / [F1] opens HelpModal in wide mode and Esc closes it
+            await pilot.press("f1")
+            await pilot.pause()
+            assert isinstance(app.screen, HelpModal)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, HelpModal)
+
+            # show_toast caps active notifications to at most 2
+            app.show_toast("Toast 1")
+            app.show_toast("Toast 2")
+            app.show_toast("Toast 3")
+            app.show_toast("Toast 4")
+            await pilot.pause()
+            active = list(app._notifications)
+            assert len(active) <= 2
+            assert [n.message for n in active] == ["Toast 3", "Toast 4"]
+
+    asyncio.run(_run())
+
+
+def test_textual_scalable_diag_bar_breakpoints_and_compact_latency(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+
+    def _render_to_str(renderable: object, width: int) -> str:
+        buf = io.StringIO()
+        Console(file=buf, width=width, force_terminal=False).print(renderable)
+        return buf.getvalue()
+
+    async def _run() -> None:
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            diag_txt = _render_to_str(app._build_diag_bar(), 114)
+            assert "DIAGNÓSTICO DE RED" in diag_txt
+            assert "VPN: OFF" in diag_txt
+            assert "Interfaz:" not in diag_txt
+            assert "Disponibilidad:" in diag_txt
+
+            # Medium breakpoint (70-109 cols)
+            await pilot.resize_terminal(85, 30)
+            await pilot.pause()
+            diag_med = _render_to_str(app._build_diag_bar(), 79)
+            assert "Disp.:" in diag_med
+            card_med = _render_to_str(app._build_iface_renderable(mon.get_snapshot()["interfaces"][0]), 77)
+            assert "Método" not in card_med
+            assert "Latencia" in card_med
+
+            # Narrow compact mode (< 70 cols): latency unit is never truncated
+            await pilot.resize_terminal(50, 22)
+            await pilot.pause()
+            assert app.has_class("compact-mode")
+            compact_children = list(app.query_one("#compact-body").children)
+            assert compact_children
+            compact_txt = _render_to_str(compact_children[0].content, 43)
+            assert " ms" in compact_txt
+            assert "..." not in compact_txt
+
+    asyncio.run(_run())
+
+
+def test_textual_credits_modal_links_and_default_focus_on_back(tmp_path: Path) -> None:
+    from netprobe.tui.modals import CreditsModal
+
+    async def _run() -> None:
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 32)) as pilot:
+            await pilot.click("#hk-c")
+            await pilot.pause()
+            assert isinstance(app.screen, CreditsModal)
+            modal = app.screen
+            assert modal.focused is not None and modal.focused.id == "btn-close"
+
+            rendered = "\n".join(str(w.content) for w in modal.query(".credits-line, .credits-muted"))
+            assert "Website  |  LinkedIn" in rendered
+            assert "https://sandrapuerto.com" not in rendered
+            assert "© 2026 Sandra Gabriela Puerto Torres | Apache-2.0" in rendered
+
+            # Enter closes without resetting
+            await pilot.press("enter")
+            await pilot.pause()
+            assert not isinstance(app.screen, CreditsModal)
+
+    asyncio.run(_run())
+
+
+def test_textual_interfaces_modal_aligned_columns_and_two_row_buttons(tmp_path: Path) -> None:
+    from netprobe.tui.modals import InterfacesModal
+
+    async def _run() -> None:
+        mon, _audio = _make_monitor(
+            tmp_path,
+            config_overrides={"language": "es"},
+            discover_fn=lambda: [
+                NetworkInterface(name="Ethernet 2", ipv4="192.168.0.67", gateway="192.168.0.1", connected=True),
+                NetworkInterface(name="vEthernet (WSL (Hyper-V firewall))", ipv4="172.25.240.1", gateway="", connected=True),
+            ],
+        )
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.click("#hk-i")
+            await pilot.pause()
+            assert isinstance(app.screen, InterfacesModal)
+            modal = app.screen
+
+            # Columns aligned across Default(OS) and long NIC name
+            lbl0 = modal._selection_label(0).plain
+            lbl1 = modal._selection_label(1).plain
+            lbl2 = modal._selection_label(2).plain
+            assert lbl0.index("Alarma:") == lbl1.index("Alarma:") == lbl2.index("Alarma:")
+
+            # Compact help line and 2-row button bar without clipping Cancel
+            help_txt = str(modal.query_one(".modal-hint").content)
+            assert "[↑/↓] Mover" in help_txt
+            assert "[A] Todas" not in help_txt
+            btn_cancel = modal.query_one("#btn-cancel")
+            btn_apply = modal.query_one("#btn-apply")
+            assert btn_cancel.region.right <= modal.query_one(".modal-box").region.right
+            assert btn_apply.region.y == btn_cancel.region.y
+            assert modal.query_one("#btn-all").region.y < btn_apply.region.y
+
+            await pilot.press("escape")
+            await pilot.pause()
+
+    asyncio.run(_run())
+
+
+def test_textual_delete_internet_site_and_localized_title(tmp_path: Path) -> None:
+    from netprobe.tui.modals import RemoveHostModal
+
+    async def _run() -> None:
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        initial_refs = len(mon.config["internet_references"])
+        assert initial_refs == 3
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.click("#hk-d")
+            await pilot.pause()
+            assert isinstance(app.screen, RemoveHostModal)
+            modal = app.screen
+            assert str(modal.query_one(".modal-title").content) == "Eliminar sitio"
+            assert modal.query_one("#rm-table").row_count == initial_refs
+
+            # Delete first Internet reference (Quad9)
+            await pilot.click("#btn-del")
+            await pilot.pause()
+            assert len(mon.config["internet_references"]) == initial_refs - 1
+            assert any("Eliminado" in n.message for n in app._notifications)
+
+            # Cannot delete the last remaining Internet reference
+            ok_2, _ = mon.remove_reference(0)
+            assert ok_2 is True
+            ok_last, msg_last = mon.remove_reference(0)
+            assert ok_last is False
+            assert "al menos un sitio" in msg_last
+
+    asyncio.run(_run())
+
+
+def test_textual_history_exceeds_500_records_and_updates_live(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        lines = ["timestamp,tz,interface,mode,target,protocol,host,port,event,duration_s\n"]
+        for i in range(505):
+            lines.append(f"2026-12-26T01:00:00-05:00,UTC-05:00,Ethernet 2,Directa,Google,TCP,8.8.8.8,443,OK {i} ms,\n")
+        mon.logger.path.parent.mkdir(parents=True, exist_ok=True)
+        mon.logger.path.write_text("".join(lines), encoding="utf-8")
+
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 36)) as pilot:
+            await pilot.click("#hk-h")
+            await pilot.pause()
+            modal = app.screen
+            assert isinstance(modal, HistoryModal)
+            assert modal.query_one("#history-table").row_count == 500
+            assert "505 registros (últimos 500)" in str(modal.query_one("#history-title").content)
+            assert "tz" not in modal._col_keys
+
+            # Home / End jump directly to last and first row
+            await pilot.press("end")
+            await pilot.pause()
+            assert modal.query_one("#history-table").cursor_row == 499
+            await pilot.press("home")
+            await pilot.pause()
+            assert modal.query_one("#history-table").cursor_row == 0
+
+            mon.logger.record("OK 11 ms", "Quad9", "", interface="Ethernet 2", mode="Directa", protocol="TCP", host="9.9.9.9", port="443")
+            modal._reload_if_changed(force=False)
+            await pilot.pause()
+            assert modal.query_one("#history-table").row_count == 500
+            assert "506 registros (últimos 500)" in str(modal.query_one("#history-title").content)
 
     asyncio.run(_run())

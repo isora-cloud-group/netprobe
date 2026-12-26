@@ -166,6 +166,18 @@ def _accepts_waveform_arg(fn: Callable[..., bool]) -> bool:
     return "waveform" in sig.parameters or len(sig.parameters) >= 3
 
 
+def _split_cadence_steps(steps: list[tuple[int, int]]) -> tuple[list[tuple[int, int]], int]:
+    """Return (active_double_tone_steps, trailing_gap_ms) with trailing gap halved for agile cadence."""
+    if not steps:
+        return [], 0
+    tone_durs = [d for f, d in steps if f > 0 and d > 0]
+    gap_ms = max(1, tone_durs[0] // 2) if tone_durs else 0
+    active = list(steps)
+    while active and active[-1][0] <= 0:
+        active.pop()
+    return active, gap_ms
+
+
 class AudioEngine:
     """Dedicated daemon-thread audio queue so alerts never block probes or the TUI."""
 
@@ -180,6 +192,8 @@ class AudioEngine:
         self._on_audio_failure = on_audio_failure
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._playing = threading.Event()
+        self._interrupt = threading.Event()
+        self._stop_requested = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._wav_cache: dict[str, tuple[bytes, int]] = {}
         self.available = True
@@ -193,12 +207,15 @@ class AudioEngine:
             self._thread.start()
 
     def stop(self) -> None:
+        self._stop_requested.set()
+        self._interrupt.set()
         self._queue.put(None)
         if self._thread.is_alive():
             self._thread.join(timeout=1.5)
 
     def clear_active(self) -> None:
-        """Drain pending queued alerts while preserving any shutdown sentinel (None)."""
+        """Drain pending queued alerts, interrupt any active gap wait, and preserve shutdown sentinel (None)."""
+        self._interrupt.set()
         saw_sentinel = False
         while True:
             try:
@@ -229,19 +246,21 @@ class AudioEngine:
             self._queue.put_nowait(ev)
 
     def _loop(self) -> None:
-        while True:
+        while not self._stop_requested.is_set():
             item = self._queue.get()
-            if item is None:
+            if item is None or self._stop_requested.is_set():
                 break
+            self._interrupt.clear()
             self._playing.set()
             waveform = EVENT_WAVEFORMS.get(item, "sine")
             try:
-                steps = TONES.get(item, [])
-                if self._player_fn is play_tone and steps:
+                raw_steps = TONES.get(item, [])
+                active_steps, tail_gap_ms = _split_cadence_steps(raw_steps)
+                if self._player_fn is play_tone and active_steps:
                     cached = self._wav_cache.get(item)
                     if cached is None:
-                        total_ms = sum(max(0, d) for _f, d in steps)
-                        cached = (_generate_sequence_wav(steps, waveform=waveform), total_ms)
+                        total_ms = sum(max(0, d) for _f, d in active_steps)
+                        cached = (_generate_sequence_wav(active_steps, waveform=waveform), total_ms)
                         self._wav_cache[item] = cached
                     ok = _play_wav_bytes(cached[0], cached[1])
                     if not ok:
@@ -249,12 +268,20 @@ class AudioEngine:
                         if self._on_audio_failure:
                             self._on_audio_failure()
                 else:
-                    for freq, dur in steps:
+                    for freq, dur in active_steps:
+                        if self._interrupt.is_set() or self._stop_requested.is_set():
+                            break
+                        if freq <= 0:
+                            if self._interrupt.wait(timeout=max(0, dur) / 1000.0):
+                                break
+                            continue
                         ok = self._player_fn(freq, dur, waveform) if self._takes_waveform else self._player_fn(freq, dur)
-                        if not ok and freq > 0:
+                        if not ok:
                             self.available = False
                             if self._on_audio_failure:
                                 self._on_audio_failure()
                             break
+                if tail_gap_ms > 0 and not self._interrupt.is_set() and not self._stop_requested.is_set():
+                    self._interrupt.wait(timeout=tail_gap_ms / 1000.0)
             finally:
                 self._playing.clear()

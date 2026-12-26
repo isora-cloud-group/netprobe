@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.4.1-beta.1` · Pre-release)
+### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.4.0`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -10,8 +10,6 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE)
 
 > **«The continuity multimeter for your internet.»**
->
-> ⚠️ **Pre-release (`v1.4.1-beta.1`):** This beta introduces the Textual TUI migration with full mouse support, continuous Braille latency charts, native `Checkbox`/`SelectionList`/`self.notify` UX, gapless WAV audio playback, isolated `.venv` launchers, and `core/` reliability fixes prior to `v1.4.x` stable.
 >
 > 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
 
@@ -33,14 +31,14 @@ flowchart LR
     Pool --> SM["Debounce State Machine (3 Fail -> DOWN, 2 OK -> UP)"]
     SM --> Agg["Priority Aggregator (Internet > DNS > Site)"]
     Agg --> Audio["AudioEngine (Daemon WAV Queue)"]
-    Agg --> TUI["Rich App Shell TUI (cli -> tui -> core -> models)"]
+    Agg --> TUI["Textual App Shell TUI (cli -> tui -> core -> models)"]
     SM --> Log["OutageLogger (logs/outages.csv, 5 MB Rotation)"]
 ```
 
 - **Strict layer decoupling:** `cli -> tui -> core -> models`. Zero `rich` imports exist outside `netprobe/tui/`.
 - **False-alarm protection:** configurable debounce (`3` consecutive failures to go `DOWN`, `2` consecutive successes to recover) across multi-provider reference redundancy (`9.9.9.9`, `8.8.8.8`, `1.1.1.1`).
 - **Simultaneous multi-interface probing:** native IPv4 adapter discovery and socket binding (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux) with per-adapter RFC 1035 DNS queries.
-- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts, mouse clicks on bottom options/modals, wheel scrolling, and column-header sorting in `[H]` while keeping 100% of keyboard shortcuts.
+- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring a 3-breakpoint responsive layout (`>= 110`, `70–109`, `< 70` cols), scalable 2-line executive header, continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts (capped at 2), `ⓘ` contextual tooltips, `Home`/`End` navigation, mouse clicks, wheel scrolling, and column-header sorting in `[H]` while keeping 100% of keyboard shortcuts.
 - **Isolated `.venv` Launchers:** `run.ps1`, `run.bat`, and `run.sh` automatically create `.venv/`, install `requirements.txt` when needed, and forward CLI flags without modifying global Python packages.
 - **Core Reliability & Security Fixes:** Unlocked VPN OS-default probing outside `self._lock`, `_config_generation` stale-probe discard, real `timeout_s` + literal-IPv4 fast path in bound `check_tcp`, atomic `.tmp` + `os.replace` writes, and `AudioEngine.clear_active()`.
 
@@ -52,14 +50,14 @@ flowchart LR
 | :---: | :--- |
 | `A` | Open unified **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Type: Service/Internet`, `Mute`, `Interfaces`). `[Space]` toggles/opens submenus, `[Enter]` always saves. |
 | `E` | **Edit Host** — unified picker for all `Service`, `Internet`, and `DNS` targets. |
-| `D` | Delete a custom `Service` target from monitoring and `config.json`. |
-| `I` | Open vertical checkbox **Interface Selector** (`↑/↓`, `Space`, `A`, `W`, `0/D`, `N`/`Tab` per-NIC alarm). Allows combining `Default(OS)` with physical NICs. |
+| `D` | **Delete Site** — remove a monitored `Service` or `Internet` target from monitoring and `config.json` (preserving at least one `Internet` reference). |
+| `I` | Open vertical `SelectionList` **Interface Selector** (`↑/↓`, `Home`/`End`, `Space`, `A`, `W`, `0/D`, `N`/`Tab` per-NIC alarm). Allows combining `Default(OS)` with physical NICs. |
 | `P` | Toggle **VPN Mode** (`Direct` vs `VPN` thresholds) with non-destructive OS-default confirmation when physical NICs are active. |
-| `H` | Open live-updating **Event History** (`↑/↓`, `PgUp`/`PgDn`, `[O]` Open in editor, `[C]` Archive & clear). |
+| `H` | Open live-updating **Event History** (renders latest 500 rows with real total count in title, local-timezone timestamps, `↑/↓`/`PgUp`/`PgDn`/`Home`/`End`, `[O]` Open in editor, `[C]` Archive & clear). |
 | `B` | Toggle alarm mode between **Continuity** and **Events**. |
 | `M` / `V` | Mute audio (`M`) or toggle solid header **Visual Alert** (`V`). |
 | `L` / `C` / `X` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), reset `config.json` (`X`), or exit cleanly (`Q`). |
-| `?` | In narrow terminals (`< 70` cols, compact sidecar mode), open the quick hotkey menu. |
+| `?` / `F1` | Open the **Quick Help** modal (`F1` at any width, `?` on `>= 70` cols), or **Quick Menu** in compact sidecar mode (`< 70` cols). |
 
 ### Synthesized Audio Signatures (16-bit PCM WAV, 10 ms Fade)
 

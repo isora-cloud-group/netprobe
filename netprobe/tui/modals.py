@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Input, SelectionList, Static
@@ -60,6 +62,15 @@ def _btn_text(key_tag: str, desc: str = "") -> Text:
 
 def _split_iso_date_time(ts_raw: str) -> tuple[str, str]:
     raw = ts_raw.strip()
+    if raw:
+        try:
+            iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone()
+            return dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M:%S")
+        except ValueError:
+            pass
     if "T" in raw:
         date_p, rest = raw.split("T", 1)
     elif " " in raw:
@@ -74,6 +85,31 @@ def _split_iso_date_time(ts_raw: str) -> tuple[str, str]:
     elif time_p.endswith("Z"):
         time_p = time_p[:-1]
     return date_p, time_p[:8]
+
+
+def handle_modal_home_end(screen: ModalScreen[Any], key: str) -> bool:
+    """Jump to first/last item in a scrollable modal unless an Input is focused."""
+    if isinstance(screen.focused, Input):
+        return False
+    for tbl in screen.query(DataTable):
+        if tbl.row_count > 0:
+            tbl.move_cursor(row=0 if key == "home" else tbl.row_count - 1)
+            return True
+    for sl in screen.query(SelectionList):
+        if sl.option_count > 0:
+            sl.highlighted = 0 if key == "home" else sl.option_count - 1
+            if key == "home":
+                sl.scroll_home(animate=False)
+            else:
+                sl.scroll_end(animate=False)
+            return True
+    for vs in screen.query(VerticalScroll):
+        if key == "home":
+            vs.scroll_home(animate=False)
+        else:
+            vs.scroll_end(animate=False)
+        return True
+    return False
 
 
 class OpenErrorModal(ModalScreen[None]):
@@ -92,7 +128,7 @@ class OpenErrorModal(ModalScreen[None]):
             yield Static(Text(self.file_path, style=f"bold {THEME_ACCENT}"), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[Enter / Esc]", "Volver" if self.lang == "es" else "Back"),
+                    _btn_text("[Enter / Esc]", tr(self.lang, "btn_back")),
                     id="btn-back",
                     classes="modal-btn btn-primary",
                 )
@@ -114,23 +150,17 @@ class ArchiveConfirmModal(ModalScreen[bool]):
         self.lang = lang
 
     def compose(self) -> ComposeResult:
-        msg = (
-            "¿Archivar el historial actual en logs/ y dejar uno nuevo limpio?"
-            if self.lang == "es"
-            else "Archive current history in logs/ and start a fresh empty log?"
-        )
-        title = "Archivar Historial" if self.lang == "es" else "Archive History"
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(title, classes="modal-title")
-            yield Static(msg, classes="modal-body-text")
+            yield Static(tr(self.lang, "modal_archive_title"), classes="modal-title")
+            yield Static(tr(self.lang, "modal_archive_body"), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[S / Enter]" if self.lang == "es" else "[Y / Enter]", "Archivar" if self.lang == "es" else "Archive"),
+                    _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_archive")),
                     id="btn-yes",
                     classes="modal-btn btn-primary",
                 )
                 yield Button(
-                    _btn_text("[N / Esc]", "Cancelar" if self.lang == "es" else "Cancel"),
+                    _btn_text("[N / Esc]", tr(self.lang, "btn_cancel")),
                     id="btn-no",
                     classes="modal-btn",
                 )
@@ -155,26 +185,11 @@ class VpnConfirmModal(ModalScreen[str]):
         self.lang = lang
 
     def compose(self) -> ComposeResult:
-        if self.lang == "es":
-            title = "Modo VPN · Confirmación"
-            body = (
-                "Si tu VPN redirige todo el tráfico o usa kill switch, las interfaces físicas "
-                "actuales podrían reportar falsos positivos.\n"
-                "¿Cambiar temporalmente a Defecto(SO)?"
-            )
-            lbl_yes = _btn_text("[S / Enter]", "Usar Defecto(SO)")
-            lbl_keep = _btn_text("[N]", "Mantener NICs")
-            lbl_cancel = _btn_text("[Esc]", "Cancelar")
-        else:
-            title = "VPN Mode · Confirmation"
-            body = (
-                "If your VPN redirects all traffic or uses a kill switch, physical interfaces "
-                "may report false positives.\n"
-                "Switch temporarily to Default(OS)?"
-            )
-            lbl_yes = _btn_text("[Y / Enter]", "Use Default(OS)")
-            lbl_keep = _btn_text("[N]", "Keep NICs")
-            lbl_cancel = _btn_text("[Esc]", "Cancel")
+        title = tr(self.lang, "modal_vpn_title")
+        body = tr(self.lang, "modal_vpn_body")
+        lbl_yes = _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_use_default"))
+        lbl_keep = _btn_text("[N]", tr(self.lang, "btn_keep_nics"))
+        lbl_cancel = _btn_text("[Esc]", tr(self.lang, "btn_cancel"))
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title")
             yield Static(body, classes="modal-body-text")
@@ -216,12 +231,12 @@ class ResetConfirmModal(ModalScreen[bool]):
             yield Static(tr(self.lang, "reset_prompt"), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[S / Enter]" if self.lang == "es" else "[Y / Enter]", "Restablecer" if self.lang == "es" else "Reset"),
+                    _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "reset_label")),
                     id="btn-reset",
                     classes="modal-btn btn-danger",
                 )
                 yield Button(
-                    _btn_text("[Esc]", "Cancelar" if self.lang == "es" else "Cancel"),
+                    _btn_text("[Esc]", tr(self.lang, "btn_cancel")),
                     id="btn-cancel",
                     classes="modal-btn",
                 )
@@ -246,30 +261,30 @@ class CreditsModal(ModalScreen[str | None]):
         self.lang = lang
 
     def compose(self) -> ComposeResult:
-        title = "Créditos y Licencia" if self.lang == "es" else "Credits & License"
-        arch_lbl = "Arquitectura y Diseño" if self.lang == "es" else "Architecture & Design"
-        impl_lbl = "Implementado con" if self.lang == "es" else "Built with"
+        title = tr(self.lang, "modal_credits_title")
+        arch_lbl = tr(self.lang, "modal_credits_arch")
+        impl_lbl = tr(self.lang, "modal_credits_impl")
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title")
             yield Static(f"{arch_lbl}: {AUTHOR}", classes="credits-line")
             yield Static(f"{impl_lbl}: Google Antigravity", classes="credits-muted")
             yield Static(f"{ORGANIZATION}", classes="credits-muted")
-            links = Text(no_wrap=True)
-            links.append("https://sandrapuerto.com", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
-            links.append("  ·  ", style=THEME_MUTED)
-            links.append(
-                "https://www.linkedin.com/in/sandra-puerto",
-                style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}",
-            )
+            links = Text(justify="center", no_wrap=True)
+            links.append("Website", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
+            links.append("  |  ", style=THEME_MUTED)
+            links.append("LinkedIn", style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}")
             yield Static(links, classes="credits-line")
-            yield Static(f"© 2026 {AUTHOR}  ·  {LICENSE_ID}", classes="credits-muted")
+            yield Static(f"© 2026 {AUTHOR} | {LICENSE_ID}", classes="credits-muted")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
                 yield Button(
-                    _btn_text("[Esc / Enter]", "Volver" if self.lang == "es" else "Back"),
+                    _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
                     id="btn-close",
                     classes="modal-btn btn-primary",
                 )
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-close", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss("reset" if event.button.id == "btn-reset" else None)
@@ -278,9 +293,13 @@ class CreditsModal(ModalScreen[str | None]):
         if event.key == "x":
             event.stop()
             self.dismiss("reset")
-        elif event.key in ("escape", "enter", "c"):
+        elif event.key in ("escape", "c"):
             event.stop()
             self.dismiss(None)
+        elif event.key == "enter":
+            focused = self.focused
+            event.stop()
+            self.dismiss("reset" if focused is not None and focused.id == "btn-reset" else None)
 
 
 class QuickMenuModal(ModalScreen[str | None]):
@@ -291,48 +310,30 @@ class QuickMenuModal(ModalScreen[str | None]):
         self.lang = lang
 
     def compose(self) -> ComposeResult:
-        title = "Menú Rápido" if self.lang == "es" else "Quick Menu"
-        if self.lang == "es":
-            entries = [
-                ("a", "[A] Agregar Host"),
-                ("e", "[E] Editar Host"),
-                ("d", "[D] Eliminar Host"),
-                ("i", "[I] Interfaces"),
-                ("h", "[H] Historial"),
-                ("p", "[P] Modo VPN"),
-                ("b", "[B] Modo Alarma"),
-                ("m", "[M] Silenciar Audio"),
-                ("v", "[V] Alerta Visual"),
-                ("l", "[L] Idioma"),
-                ("c", "[C] Créditos"),
-                ("x", "[X] Restablecer"),
-                ("q", "[Q] Salir"),
-            ]
-        else:
-            entries = [
-                ("a", "[A] Add Host"),
-                ("e", "[E] Edit Host"),
-                ("d", "[D] Delete Host"),
-                ("i", "[I] Interfaces"),
-                ("h", "[H] History"),
-                ("p", "[P] VPN Mode"),
-                ("b", "[B] Alarm Mode"),
-                ("m", "[M] Mute Audio"),
-                ("v", "[V] Visual Alert"),
-                ("l", "[L] Language"),
-                ("c", "[C] Credits"),
-                ("x", "[X] Reset"),
-                ("q", "[Q] Quit"),
-            ]
+        title = tr(self.lang, "modal_quick_menu_title")
+        entries = [
+            ("a", "[A]", tr(self.lang, "hk_a")),
+            ("e", "[E]", tr(self.lang, "hk_e")),
+            ("d", "[D]", tr(self.lang, "hk_d")),
+            ("i", "[I]", tr(self.lang, "hk_i")),
+            ("h", "[H]", tr(self.lang, "hk_h")),
+            ("p", "[P]", tr(self.lang, "hk_p")),
+            ("b", "[B]", tr(self.lang, "hk_b")),
+            ("m", "[M]", tr(self.lang, "hk_m")),
+            ("v", "[V]", tr(self.lang, "hk_v")),
+            ("l", "[L]", tr(self.lang, "hk_l")),
+            ("c", "[C]", tr(self.lang, "hk_c")),
+            ("x", "[X]", tr(self.lang, "hk_x")),
+            ("q", "[Q]", tr(self.lang, "hk_q")),
+        ]
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title")
             with VerticalScroll(classes="picker-scroll"):
-                for act, label in entries:
-                    tag, desc = label.split(" ", 1)
+                for act, tag, desc in entries:
                     yield Button(_btn_text(tag, desc), id=f"qm-{act}", classes="picker-row")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[Esc]", "Volver" if self.lang == "es" else "Back"),
+                    _btn_text("[Esc]", tr(self.lang, "btn_back")),
                     id="qm-close",
                     classes="modal-btn btn-primary",
                 )
@@ -356,6 +357,17 @@ class QuickMenuModal(ModalScreen[str | None]):
 class ActiveInterfacesModal(ModalScreen[list[str]]):
     """Non-destructive multi-select submenu using native SelectionList for active interfaces."""
 
+    BINDINGS = [
+        Binding("home", "nav_home", show=False, priority=True),
+        Binding("end", "nav_end", show=False, priority=True),
+    ]
+
+    def action_nav_home(self) -> None:
+        handle_modal_home_end(self, "home")
+
+    def action_nav_end(self) -> None:
+        handle_modal_home_end(self, "end")
+
     def __init__(self, lang: str, choices: list[str], selected: list[str]) -> None:
         super().__init__()
         self.lang = lang
@@ -365,14 +377,9 @@ class ActiveInterfacesModal(ModalScreen[list[str]]):
         self._syncing = False
 
     def compose(self) -> ComposeResult:
-        es = self.lang == "es"
-        title = "Asignar a Interfaces Activas" if es else "Assign to Active Interfaces"
-        help_txt = (
-            "[↑/↓] Mover  [Espacio/Clic] Marcar  [Enter] Aplicar  [Esc] Cancelar"
-            if es
-            else "[↑/↓] Move  [Space/Click] Toggle  [Enter] Apply  [Esc] Cancel"
-        )
-        all_lbl = "Todas las activas" if es else "All active interfaces"
+        title = tr(self.lang, "modal_site_ifaces_title")
+        help_txt = tr(self.lang, "modal_site_ifaces_help")
+        all_lbl = tr(self.lang, "modal_site_ifaces_all")
         selections: list[Selection[str]] = [
             Selection(all_lbl, "__ALL__", not bool(self.selected_set)),
         ]
@@ -386,12 +393,12 @@ class ActiveInterfacesModal(ModalScreen[list[str]]):
             yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[Enter]", "Aplicar" if es else "Apply"),
+                    _btn_text("[Enter]", tr(self.lang, "btn_apply")),
                     id="si-apply",
                     classes="modal-btn btn-primary",
                 )
                 yield Button(
-                    _btn_text("[Esc]", "Cancelar" if es else "Cancel"),
+                    _btn_text("[Esc]", tr(self.lang, "btn_cancel")),
                     id="si-cancel",
                     classes="modal-btn",
                 )
@@ -497,15 +504,11 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
         return f"◀ {lbl} ▶"
 
     def _mute_label(self) -> str:
-        return (
-            "Silenciar si cae Internet"
-            if self.lang == "es"
-            else "Mute when internet is down"
-        )
+        return tr(self.lang, "form_mute_label")
 
     def _ifaces_label(self) -> str:
         if not self.sel_ifaces:
-            return "Todas las activas  [Espacio]" if self.lang == "es" else "All active  [Space]"
+            return tr(self.lang, "form_all_active")
         names = [tr(self.lang, "iface_default_label") if x == "default" else x for x in self.sel_ifaces]
         return f"{', '.join(names)}  [Espacio]" if self.lang == "es" else f"{', '.join(names)}  [Space]"
 
@@ -517,47 +520,36 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
         else:
             title = tr(self.lang, "menu_add_title")
 
-        es = self.lang == "es"
         with Vertical(classes="modal-box"):
             yield Static(title, classes="modal-title")
             with Horizontal(classes="form-row"):
                 yield Static("Host / IP:", classes="form-label")
                 yield Input(value=self.host_val, placeholder="1.1.1.1 / erp.empresa.com", id="inp-host", classes="form-input")
             with Horizontal(classes="form-row"):
-                yield Static("Puerto:" if es else "Port:", classes="form-label")
+                yield Static(tr(self.lang, "form_port"), classes="form-label")
                 yield Input(value=self.port_val, placeholder="443", id="inp-port", classes="form-input")
             with Horizontal(classes="form-row"):
-                yield Static("Nombre (alias):" if es else "Display Name:", classes="form-label")
-                yield Input(value=self.name_val, placeholder=("Opcional" if es else "Optional"), id="inp-name", classes="form-input")
+                yield Static(tr(self.lang, "form_name"), classes="form-label")
+                yield Input(value=self.name_val, placeholder=tr(self.lang, "form_optional"), id="inp-name", classes="form-input")
             with Horizontal(classes="form-row"):
-                yield Static("Protocolo:" if es else "Protocol:", classes="form-label")
+                yield Static(tr(self.lang, "form_protocol"), classes="form-label")
                 yield Button(self._method_label(), id="btn-method", classes="form-toggle-btn")
             with Horizontal(classes="form-row"):
-                yield Static("Tipo:" if es else "Type:", classes="form-label")
+                yield Static(tr(self.lang, "form_type"), classes="form-label")
                 yield Button(self._type_label(), id="btn-type", classes="form-toggle-btn")
             with Horizontal(classes="form-row", id="row-mute"):
-                yield Static("Alerta:" if es else "Alerting:", classes="form-label")
+                yield Static(tr(self.lang, "form_alerting"), classes="form-label")
                 yield Checkbox(self._mute_label(), value=self.mute_val, id="chk-mute", classes="form-checkbox")
             with Horizontal(classes="form-row"):
                 yield Static("Interfaces:", classes="form-label")
                 yield Button(self._ifaces_label(), id="btn-ifaces", classes="form-toggle-btn")
 
-            examples = (
-                "Ejemplos: 1.1.1.1 · erp.empresa.com (8443) · 192.168.10.5 (ICMP)"
-                if es
-                else "Examples: 1.1.1.1 · erp.company.com (8443) · 192.168.10.5 (ICMP)"
-            )
-            help_txt = (
-                "[Tab/↑↓] Mover  [Espacio] Alternar/Abrir  [Enter] Guardar  [Esc] Cancelar"
-                if es
-                else "[Tab/↑↓] Move  [Space] Toggle/Open  [Enter] Save  [Esc] Cancel"
-            )
-            yield Static(examples, classes="modal-hint")
+            yield Static(tr(self.lang, "form_examples"), classes="modal-hint")
             yield Static("", id="form-error", classes="modal-error")
-            yield Static(help_txt, classes="modal-hint")
+            yield Static(tr(self.lang, "form_help"), classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[Enter]", "Guardar" if es else "Save"), id="btn-save", classes="modal-btn btn-primary")
-                yield Button(_btn_text("[Esc]", "Cancelar" if es else "Cancel"), id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Enter]", tr(self.lang, "btn_save")), id="btn-save", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
     def on_mount(self) -> None:
         self._refresh_mute_visibility()
@@ -609,11 +601,7 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
                 port = 443
             else:
                 if not port_raw.isdigit() or not validate_port(int(port_raw)):
-                    raise ValueError(
-                        f"Puerto inválido: '{port_raw}' (1-65535)."
-                        if self.lang == "es"
-                        else f"Invalid port: '{port_raw}' (1-65535)."
-                    )
+                    raise ValueError(tr(self.lang, "form_err_port", port=port_raw))
                 port = int(port_raw)
         except ValueError as exc:
             err_lbl.update(Text(f"[FAIL] {exc}", style=f"bold {THEME_ERR}"))
@@ -711,36 +699,30 @@ class DnsFormModal(ModalScreen[tuple[bool, str] | None]):
         self.server_val = str(monitor.config.get("dns_server", ""))
 
     def _enabled_label(self) -> str:
-        return "Activar monitoreo DNS" if self.lang == "es" else "Enable DNS monitoring"
+        return tr(self.lang, "dns_enable_label")
 
     def compose(self) -> ComposeResult:
-        es = self.lang == "es"
         with Vertical(classes="modal-box"):
             yield Static(tr(self.lang, "menu_edit_dns_title"), classes="modal-title")
             with Horizontal(classes="form-row"):
-                yield Static("Estado:" if es else "State:", classes="form-label")
+                yield Static(tr(self.lang, "dns_state"), classes="form-label")
                 yield Checkbox(self._enabled_label(), value=self.dns_enabled, id="chk-dns-enabled", classes="form-checkbox")
             with Horizontal(classes="form-row"):
-                yield Static("Dominio:" if es else "Domain:", classes="form-label")
+                yield Static(tr(self.lang, "dns_domain"), classes="form-label")
                 yield Input(value=self.domain_val, placeholder="google.com", id="inp-dns-domain", classes="form-input")
             with Horizontal(classes="form-row"):
-                yield Static("Servidor DNS:" if es else "DNS Server:", classes="form-label")
+                yield Static(tr(self.lang, "dns_server"), classes="form-label")
                 yield Input(
                     value=self.server_val,
-                    placeholder=("Sistema / adaptador" if es else "OS / adapter default"),
+                    placeholder=tr(self.lang, "dns_server_ph"),
                     id="inp-dns-server",
                     classes="form-input",
                 )
             yield Static("", id="dns-error", classes="modal-error")
-            help_txt = (
-                "[Tab/↑↓] Mover  [Espacio] Alternar  [Enter] Guardar  [Esc] Cancelar"
-                if es
-                else "[Tab/↑↓] Move  [Space] Toggle  [Enter] Save  [Esc] Cancel"
-            )
-            yield Static(help_txt, classes="modal-hint")
+            yield Static(tr(self.lang, "form_help"), classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[Enter]", "Guardar" if es else "Save"), id="btn-save", classes="modal-btn btn-primary")
-                yield Button(_btn_text("[Esc]", "Cancelar" if es else "Cancel"), id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Enter]", tr(self.lang, "btn_save")), id="btn-save", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         if event.checkbox.id == "chk-dns-enabled":
@@ -787,6 +769,17 @@ class DnsFormModal(ModalScreen[tuple[bool, str] | None]):
 class EditPickerModal(ModalScreen[tuple[str, int] | None]):
     """Unified picker to choose any Service, Internet reference, or DNS target to modify."""
 
+    BINDINGS = [
+        Binding("home", "nav_home", show=False, priority=True),
+        Binding("end", "nav_end", show=False, priority=True),
+    ]
+
+    def action_nav_home(self) -> None:
+        handle_modal_home_end(self, "home")
+
+    def action_nav_end(self) -> None:
+        handle_modal_home_end(self, "end")
+
     def __init__(self, monitor: ContinuityMonitor) -> None:
         super().__init__()
         self.monitor = monitor
@@ -816,19 +809,14 @@ class EditPickerModal(ModalScreen[tuple[str, int] | None]):
                 grp = tr(self.lang, "grp_custom" if kind == "service" else "grp_ref")
                 tbl.add_row(str(idx + 1), grp, name, dest, method, key=str(idx))
             yield tbl
-            help_txt = (
-                "[↑/↓ / Clic] Seleccionar  [Enter] Modificar  [Esc] Volver"
-                if self.lang == "es"
-                else "[↑/↓ / Click] Select  [Enter] Modify  [Esc] Back"
-            )
-            yield Static(help_txt, classes="modal-hint")
+            yield Static(tr(self.lang, "edit_pick_help"), classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[Enter]", "Modificar" if self.lang == "es" else "Modify"),
+                    _btn_text("[Enter]", tr(self.lang, "btn_modify")),
                     id="btn-pick",
                     classes="modal-btn btn-primary",
                 )
-                yield Button(_btn_text("[Esc]", "Volver" if self.lang == "es" else "Back"), id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-cancel", classes="modal-btn")
 
     def _select_current(self) -> None:
         tbl = self.query_one("#edit-table", DataTable)
@@ -855,34 +843,55 @@ class EditPickerModal(ModalScreen[tuple[str, int] | None]):
 
 
 class RemoveHostModal(ModalScreen[tuple[bool, str] | None]):
-    """Select a custom Service host to remove (keyboard or mouse click)."""
+    """Select any Service or Internet site to remove (keyboard or mouse click)."""
+
+    BINDINGS = [
+        Binding("home", "nav_home", show=False, priority=True),
+        Binding("end", "nav_end", show=False, priority=True),
+    ]
+
+    def action_nav_home(self) -> None:
+        handle_modal_home_end(self, "home")
+
+    def action_nav_end(self) -> None:
+        handle_modal_home_end(self, "end")
 
     def __init__(self, monitor: ContinuityMonitor) -> None:
         super().__init__()
         self.monitor = monitor
         self.lang = monitor.language
-        self.sites = list(monitor.config["custom_sites"])
+        self.items: list[tuple[str, int, str, str, str]] = []
+        for i, s in enumerate(monitor.config["custom_sites"]):
+            dest = s["host"] if s["method"] in ("icmp", "dns") else f"{s['host']}:{s['port']}"
+            self.items.append(("service", i, s["name"], dest, s["method"].upper()))
+        for i, r in enumerate(monitor.config["internet_references"]):
+            dest = r["host"] if r["method"] == "icmp" else f"{r['host']}:{r['port']}"
+            self.items.append(("internet", i, r["name"], dest, r["method"].upper()))
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="modal-box modal-narrow"):
+        with Vertical(classes="modal-box"):
             yield Static(tr(self.lang, "menu_remove_title"), classes="modal-title")
             tbl: DataTable[Any] = DataTable(id="rm-table", classes="modal-table", cursor_type="row")
-            tbl.add_columns("#", tr(self.lang, "col_name"), tr(self.lang, "col_host"))
-            for idx, s in enumerate(self.sites):
-                dest = s["host"] if s["method"] == "icmp" else f"{s['host']}:{s['port']}"
-                tbl.add_row(str(idx + 1), s["name"], dest, key=str(idx))
+            tbl.add_columns("#", tr(self.lang, "col_group"), tr(self.lang, "col_name"), tr(self.lang, "col_host"), tr(self.lang, "col_method"))
+            for idx, (kind, _ridx, name, dest, method) in enumerate(self.items):
+                grp = tr(self.lang, "grp_custom" if kind == "service" else "grp_ref")
+                tbl.add_row(str(idx + 1), grp, name, dest, method, key=str(idx))
             yield tbl
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    _btn_text("[Enter]", "Eliminar" if self.lang == "es" else "Delete"),
+                    _btn_text("[Enter]", tr(self.lang, "btn_delete")),
                     id="btn-del",
                     classes="modal-btn btn-danger",
                 )
-                yield Button(_btn_text("[Esc]", "Cancelar" if self.lang == "es" else "Cancel"), id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
     def _delete_idx(self, idx: int) -> None:
-        if 0 <= idx < len(self.sites):
-            ok, msg = self.monitor.remove_site(idx)
+        if 0 <= idx < len(self.items):
+            kind, real_idx, _n, _d, _m = self.items[idx]
+            if kind == "internet":
+                ok, msg = self.monitor.remove_reference(real_idx)
+            else:
+                ok, msg = self.monitor.remove_site(real_idx)
             self.dismiss((ok, msg))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -906,6 +915,17 @@ class RemoveHostModal(ModalScreen[tuple[bool, str] | None]):
 class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
     """Multi-select network interface picker with non-exclusive Default(OS) and per-NIC alarm toggle."""
 
+    BINDINGS = [
+        Binding("home", "nav_home", show=False, priority=True),
+        Binding("end", "nav_end", show=False, priority=True),
+    ]
+
+    def action_nav_home(self) -> None:
+        handle_modal_home_end(self, "home")
+
+    def action_nav_end(self) -> None:
+        handle_modal_home_end(self, "end")
+
     def __init__(self, monitor: ContinuityMonitor) -> None:
         super().__init__()
         self.monitor = monitor
@@ -920,7 +940,15 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
         self.alerts_map: dict[str, bool] = dict(monitor.config.get("interface_alerts", {}))
         self.preset: str | None = None
 
+    def _name_col_width(self) -> int:
+        names = [tr(self.lang, "iface_default_label")] + [ifc.name for ifc in self.available]
+        max_len = max((len(n) for n in names), default=20)
+        term_cap = max(20, (self.app.size.width if self.is_mounted else 100) - 52)
+        return min(max(20, max_len), term_cap, 44)
+
     def _selection_label(self, row_idx: int) -> Text:
+        name_w = self._name_col_width()
+        ip_w = max(16, len(tr(self.lang, "iface_default_ip")))
         if row_idx == 0:
             name = tr(self.lang, "iface_default_label")
             ip_txt = tr(self.lang, "iface_default_ip")
@@ -937,12 +965,13 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
             else:
                 kind = tr(self.lang, "iface_type_lan")
             alert_on = bool(self.alerts_map.get(ifc.name, True))
+        disp_name = name if len(name) <= name_w else f"{name[:name_w - 3]}..."
         t = Text(no_wrap=True)
         t.append(f"{row_idx:>2}  ", style=THEME_MUTED)
-        t.append(f"{name:<24} ", style=THEME_TEXT)
-        t.append(f"{ip_txt:<16} ", style=THEME_MUTED)
+        t.append(f"{disp_name:<{name_w}} ", style=THEME_TEXT)
+        t.append(f"{ip_txt:<{ip_w}} ", style=THEME_MUTED)
         t.append(f"{kind:<11} ", style=THEME_OK if ("WAN" in kind or "DEF" in kind) else THEME_MUTED)
-        t.append("Alarma:" if self.lang == "es" else "Alarm:", style=THEME_MUTED)
+        t.append(tr(self.lang, "ifaces_alarm_prefix"), style=THEME_MUTED)
         t.append("ON" if alert_on else "OFF", style=f"bold {THEME_OK}" if alert_on else f"bold {THEME_WARN}")
         return t
 
@@ -956,33 +985,32 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
             sl.highlighted = cur
 
     def compose(self) -> ComposeResult:
-        es = self.lang == "es"
-        help_txt = (
-            "[↑/↓] Mover  [Espacio/Clic] Marcar  [A] Todas  [W] WAN  [0/D] Defecto  [N] Alarma  [Enter] Aplicar  [Esc] Cancelar"
-            if es
-            else "[↑/↓] Move  [Space/Click] Toggle  [A] All  [W] WAN  [0/D] Default  [N] Alarm  [Enter] Apply  [Esc] Cancel"
-        )
-        with Vertical(classes="modal-box"):
+        with Vertical(classes="modal-box modal-ifaces"):
             yield Static(tr(self.lang, "iface_selector_title"), classes="modal-title")
             yield SelectionList(id="ifaces-sel", classes="modal-selection-list")
             yield Static("", id="iface-error", classes="modal-error")
-            yield Static(help_txt, classes="modal-hint")
-            with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[A]", "Todas" if es else "All"), id="btn-all", classes="modal-btn")
-                yield Button(_btn_text("[W]", "WAN"), id="btn-wan", classes="modal-btn")
-                yield Button(_btn_text("[0]", "Default"), id="btn-def", classes="modal-btn")
-                yield Button(_btn_text("[N]", "Alarma" if es else "Alarm"), id="btn-alarm", classes="modal-btn")
-                yield Button(_btn_text("[Enter]", "Aplicar" if es else "Apply"), id="btn-apply", classes="modal-btn btn-primary")
-                yield Button(_btn_text("[Esc]", "Cancelar" if es else "Cancel"), id="btn-cancel", classes="modal-btn")
+            yield Static(tr(self.lang, "ifaces_help"), classes="modal-hint modal-hint-center")
+            with Vertical(id="ifaces-footer"):
+                with Horizontal(classes="modal-btn-bar modal-btn-row-top"):
+                    yield Button(_btn_text("[A]", tr(self.lang, "btn_all")), id="btn-all", classes="modal-btn")
+                    yield Button(_btn_text("[W]", "WAN"), id="btn-wan", classes="modal-btn")
+                    yield Button(_btn_text("[0]", "Default"), id="btn-def", classes="modal-btn")
+                    yield Button(_btn_text("[N]", tr(self.lang, "btn_alarm")), id="btn-alarm", classes="modal-btn")
+                with Horizontal(classes="modal-btn-bar modal-btn-row-bottom"):
+                    yield Button(_btn_text("[Enter]", tr(self.lang, "btn_apply")), id="btn-apply", classes="modal-btn btn-primary")
+                    yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
     def on_mount(self) -> None:
+        self.query_one("#iface-error", Static).display = False
         sl = self.query_one("#ifaces-sel", SelectionList)
         self._refresh_list(keep_row=min(self.selected) if self.selected else 0)
         sl.focus()
 
     def on_selection_list_selection_toggled(self, event: SelectionList.SelectionToggled[int]) -> None:
         self.preset = None
-        self.query_one("#iface-error", Static).update("")
+        err = self.query_one("#iface-error", Static)
+        err.update("")
+        err.display = False
         sl = self.query_one("#ifaces-sel", SelectionList)
         self.selected = set(sl.selected)
 
@@ -995,7 +1023,9 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
         sl = self.query_one("#ifaces-sel", SelectionList)
         self.selected = set(sl.selected)
         if not self.preset and not self.selected:
-            self.query_one("#iface-error", Static).update(tr(self.lang, "msg_interfaces_none_selected"))
+            err = self.query_one("#iface-error", Static)
+            err.update(tr(self.lang, "msg_interfaces_none_selected"))
+            err.display = True
             return
         if self.preset:
             specs = [self.preset]
@@ -1066,66 +1096,74 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
 class HistoryModal(ModalScreen[None]):
     """Live-reloading DataTable view for logs/outages.csv with column-click sorting, [O] Open & [C] Clear."""
 
+    BINDINGS = [
+        Binding("home", "nav_home", show=False, priority=True),
+        Binding("end", "nav_end", show=False, priority=True),
+    ]
+
+    def action_nav_home(self) -> None:
+        handle_modal_home_end(self, "home")
+
+    def action_nav_end(self) -> None:
+        handle_modal_home_end(self, "end")
+
     def __init__(self, monitor: ContinuityMonitor) -> None:
         super().__init__()
         self.monitor = monitor
         self.lang = monitor.language
         self._rows: list[dict[str, str]] = []
+        self._total_count: int = 0
         self._last_stat: tuple[int, int, int] | None = None
         self._sort_col: str | None = None
         self._sort_reverse: bool = False
         self._col_keys: list[str] = []
         self._col_labels: dict[str, str] = {}
         self._compact_cols: bool = False
+        self._poll_timer: Any = None
 
     def compose(self) -> ComposeResult:
-        es = self.lang == "es"
-        title = "Historial de Eventos" if es else "Event History"
-        help_txt = (
-            "[↑/↓ PgUp/PgDn] Desplazar  [Clic cabecera] Ordenar  [O] Abrir  [C] Limpiar  [Esc] Volver"
-            if es
-            else "[↑/↓ PgUp/PgDn] Scroll  [Click header] Sort  [O] Open  [C] Clear  [Esc] Back"
-        )
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(title, id="history-title", classes="modal-title")
+            yield Static(tr(self.lang, "history_title"), id="history-title", classes="modal-title")
             yield DataTable(id="history-table", classes="modal-table", cursor_type="row")
             yield Static("", id="history-toast", classes="modal-hint")
-            yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[O]", "Abrir" if es else "Open"), id="btn-open", classes="modal-btn btn-primary")
-                yield Button(_btn_text("[C]", "Limpiar" if es else "Clear"), id="btn-clear", classes="modal-btn btn-danger")
-                yield Button(_btn_text("[Esc]", "Volver" if es else "Back"), id="btn-back", classes="modal-btn")
+                yield Button(_btn_text("[O]", tr(self.lang, "btn_open")), id="btn-open", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[C]", tr(self.lang, "btn_clear")), id="btn-clear", classes="modal-btn btn-danger")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-back", classes="modal-btn")
 
     def on_mount(self) -> None:
         self._compact_cols = self.app.size.width < 110
         self._setup_columns()
         self._reload_if_changed(force=True)
-        self.set_interval(0.5, self._poll_file)
+        self._poll_timer = self.set_interval(0.5, self._poll_file)
+
+    def on_unmount(self) -> None:
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+            self._poll_timer = None
 
     def _setup_columns(self) -> None:
-        es = self.lang == "es"
         tbl = self.query_one("#history-table", DataTable)
         tbl.clear(columns=True)
         if self._compact_cols:
             specs = [
-                ("date", "Fecha" if es else "Date"),
-                ("time", "Hora" if es else "Time"),
-                ("mode", "Modo" if es else "Mode"),
-                ("target", "Objetivo" if es else "Target"),
-                ("event", "Evento / Estado" if es else "Event / Status"),
+                ("date", tr(self.lang, "history_col_date")),
+                ("time", tr(self.lang, "history_col_time")),
+                ("mode", tr(self.lang, "history_col_mode")),
+                ("target", tr(self.lang, "history_col_target")),
+                ("event", tr(self.lang, "history_col_event")),
             ]
         else:
             specs = [
-                ("date", "Fecha" if es else "Date"),
-                ("time", "Hora" if es else "Time"),
-                ("tz", "TZ"),
-                ("interface", "Interfaz" if es else "Interface"),
-                ("mode", "Modo" if es else "Mode"),
-                ("target", "Objetivo" if es else "Target"),
+                ("date", tr(self.lang, "history_col_date")),
+                ("time", tr(self.lang, "history_col_time")),
+                ("interface", tr(self.lang, "label_interface")),
+                ("mode", tr(self.lang, "history_col_mode")),
+                ("target", tr(self.lang, "history_col_target")),
                 ("protocol", "Proto"),
                 ("host", "Host"),
-                ("port", "Puerto" if es else "Port"),
-                ("event", "Evento / Estado" if es else "Event / Status"),
+                ("port", tr(self.lang, "form_port").rstrip(":")),
+                ("event", tr(self.lang, "history_col_event")),
             ]
         self._col_keys = [k for k, _ in specs]
         self._col_labels = dict(specs)
@@ -1136,7 +1174,25 @@ class HistoryModal(ModalScreen[None]):
             tbl.add_column(f"{label}{indicator}", key=col_key)
 
     def _poll_file(self) -> None:
+        if not self.is_mounted:
+            return
         self._reload_if_changed(force=False)
+
+    def _update_title(self) -> None:
+        self.lang = self.monitor.language
+        title_base = tr(self.lang, "history_title")
+        total = max(self._total_count, len(self._rows))
+        if total > 500:
+            txt = tr(
+                self.lang,
+                "history_count_capped_title",
+                title=title_base,
+                total=f"{total:,}",
+                shown=len(self._rows),
+            )
+        else:
+            txt = tr(self.lang, "history_count_title", title=title_base, count=f"{total:,}")
+        self.query_one("#history-title", Static).update(txt)
 
     def _stat_file(self) -> tuple[int, int, int] | None:
         p = self.monitor.logger.path
@@ -1153,7 +1209,12 @@ class HistoryModal(ModalScreen[None]):
         if not force and cur_stat == self._last_stat:
             return
         self._last_stat = cur_stat
-        self._rows = self.monitor.logger.read_history(limit=500)
+        self._total_count = self.monitor.logger.count_history()
+        new_rows = self.monitor.logger.read_history(limit=500)
+        if not force and new_rows == self._rows:
+            self._update_title()
+            return
+        self._rows = new_rows
         self._render_rows()
 
     def _row_field(self, row: dict[str, str], col_key: str) -> str:
@@ -1168,6 +1229,27 @@ class HistoryModal(ModalScreen[None]):
             return f"{ev} ({dur}s)" if dur else ev
         return row.get(col_key, "—")
 
+    def _format_row_cells(self, row: dict[str, str]) -> list[Any]:
+        cells: list[Any] = []
+        for col_key in self._col_keys:
+            val = self._row_field(row, col_key)
+            if col_key == "mode":
+                style = f"bold {THEME_ACCENT}" if val == "VPN" else THEME_MUTED
+                cells.append(Text(val, style=style))
+            elif col_key == "event":
+                if "FAIL" in val or "DOWN" in val:
+                    style = f"bold {THEME_ERR}"
+                elif "WARN" in val:
+                    style = THEME_WARN
+                elif "OK" in val or "RECOVERED" in val:
+                    style = THEME_OK
+                else:
+                    style = THEME_TEXT
+                cells.append(Text(val, style=style))
+            else:
+                cells.append(val)
+        return cells
+
     def _render_rows(self) -> None:
         tbl = self.query_one("#history-table", DataTable)
         saved_scroll_y = tbl.scroll_y
@@ -1181,38 +1263,18 @@ class HistoryModal(ModalScreen[None]):
             )
         tbl.clear()
         if not display_rows:
-            empty_msg = "No hay eventos registrados." if self.lang == "es" else "No events recorded."
+            empty_msg = tr(self.lang, "history_empty")
             empty_cells = [empty_msg] + ["—"] * (len(self._col_keys) - 1)
             tbl.add_row(*empty_cells)
         else:
-            for row in display_rows:
-                cells: list[Any] = []
-                for col_key in self._col_keys:
-                    val = self._row_field(row, col_key)
-                    if col_key == "mode":
-                        style = f"bold {THEME_ACCENT}" if val == "VPN" else THEME_MUTED
-                        cells.append(Text(val, style=style))
-                    elif col_key == "event":
-                        if "FAIL" in val or "DOWN" in val:
-                            style = f"bold {THEME_ERR}"
-                        elif "WARN" in val:
-                            style = THEME_WARN
-                        elif "OK" in val or "RECOVERED" in val:
-                            style = THEME_OK
-                        else:
-                            style = THEME_TEXT
-                        cells.append(Text(val, style=style))
-                    else:
-                        cells.append(val)
-                tbl.add_row(*cells)
+            tbl.add_rows([self._format_row_cells(row) for row in display_rows])
 
         # Preserve scroll position when user has scrolled away from the top.
         if saved_scroll_y > 0 and display_rows:
             tbl.move_cursor(row=min(saved_cursor, len(display_rows) - 1))
             tbl.scroll_to(y=saved_scroll_y, animate=False)
 
-        title_base = "Historial de Eventos" if self.lang == "es" else "Event History"
-        self.query_one("#history-title", Static).update(f"{title_base}  ({len(self._rows)})")
+        self._update_title()
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         col_key = str(event.column_key.value)
@@ -1238,9 +1300,7 @@ class HistoryModal(ModalScreen[None]):
 
     def _clear_history(self) -> None:
         if not self._rows:
-            self.query_one("#history-toast", Static).update(
-                "El historial ya está limpio." if self.lang == "es" else "History is already clean."
-            )
+            self.query_one("#history-toast", Static).update(tr(self.lang, "history_clean"))
             return
 
         def _after_confirm(confirmed: bool | None) -> None:
@@ -1253,10 +1313,9 @@ class HistoryModal(ModalScreen[None]):
             if err:
                 toast.update(Text(err, style=f"bold {THEME_ERR}"))
             elif archived and arc_name:
-                lbl = f"Archivado: {arc_name}" if self.lang == "es" else f"Archived: {arc_name}"
-                toast.update(Text(lbl, style=THEME_OK))
+                toast.update(Text(tr(self.lang, "history_archived", name=arc_name), style=THEME_OK))
             else:
-                toast.update("El historial ya está limpio." if self.lang == "es" else "History is already clean.")
+                toast.update(tr(self.lang, "history_clean"))
 
         self.app.push_screen(ArchiveConfirmModal(self.lang), _after_confirm)
 

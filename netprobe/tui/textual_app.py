@@ -12,8 +12,10 @@ from rich.table import Table
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
+from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from netprobe.core.engine import ContinuityMonitor
@@ -39,6 +41,7 @@ from netprobe.tui.modals import (
     RemoveHostModal,
     ResetConfirmModal,
     VpnConfirmModal,
+    handle_modal_home_end,
 )
 from netprobe.tui.theme import (
     THEME_ACCENT,
@@ -61,19 +64,77 @@ _URL_WEB = "https://sandrapuerto.com"
 _URL_LINKEDIN = "https://www.linkedin.com/in/sandra-puerto"
 
 _HOTKEY_DEFS: tuple[tuple[str, str, str, str], ...] = (
-    ("a", "[A]", "Agregar Host", "Add Host"),
-    ("b", "[B]", "Modo Alarma", "Alarm Mode"),
-    ("i", "[I]", "Interfaces", "Interfaces"),
-    ("p", "[P]", "Modo VPN", "VPN Mode"),
-    ("e", "[E]", "Editar Host", "Edit Host"),
-    ("m", "[M]", "Silenciar Audio", "Mute Audio"),
-    ("l", "[L]", "Idioma", "Language"),
-    ("h", "[H]", "Historial", "History"),
-    ("d", "[D]", "Eliminar Host", "Delete Host"),
-    ("v", "[V]", "Alerta Visual", "Visual Alert"),
-    ("c", "[C]", "Créditos", "Credits"),
-    ("q", "[Q]", "Salir", "Quit"),
+    ("a", "[A]", "hk_a", "tip_a"),
+    ("b", "[B]", "hk_b", "tip_b"),
+    ("i", "[I]", "hk_i", "tip_i"),
+    ("p", "[P]", "hk_p", "tip_p"),
+    ("e", "[E]", "hk_e", "tip_e"),
+    ("m", "[M]", "hk_m", "tip_m"),
+    ("l", "[L]", "hk_l", "tip_l"),
+    ("h", "[H]", "hk_h", "tip_h"),
+    ("d", "[D]", "hk_d", "tip_d"),
+    ("v", "[V]", "hk_v", "tip_v"),
+    ("c", "[C]", "hk_c", "tip_c"),
+    ("q", "[Q]", "hk_q", "tip_q"),
 )
+
+_TOOLTIP_BADGE_ACTIONS = frozenset({"a", "e", "d", "b", "m", "v", "p", "i"})
+
+
+class HelpModal(ModalScreen[None]):
+    """Keyboard-accessible quick help modal listing all bottom-bar options and tooltips."""
+
+    BINDINGS = [
+        Binding("home", "nav_home", show=False, priority=True),
+        Binding("end", "nav_end", show=False, priority=True),
+    ]
+
+    def action_nav_home(self) -> None:
+        handle_modal_home_end(self, "home")
+
+    def action_nav_end(self) -> None:
+        handle_modal_home_end(self, "end")
+
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self.lang = lang
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box"):
+            yield Static(tr(self.lang, "help_modal_title"), classes="modal-title")
+            with VerticalScroll(classes="picker-scroll"):
+                for _act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
+                    row = Text(no_wrap=False)
+                    row.append(f"{key_tag:<4} ", style=f"bold {THEME_ACCENT}")
+                    row.append(f"{tr(self.lang, key_name):<18} ", style=THEME_TEXT)
+                    row.append(tr(self.lang, tip_key), style=THEME_MUTED)
+                    yield Static(row)
+                x_row = Text(no_wrap=False)
+                x_row.append("[X]  ", style=f"bold {THEME_ACCENT}")
+                x_row.append(f"{tr(self.lang, 'hk_x'):<18} ", style=THEME_TEXT)
+                x_row.append(tr(self.lang, "tip_x"), style=THEME_MUTED)
+                yield Static(x_row)
+            yield Static(tr(self.lang, "help_modal_hint"), classes="modal-hint")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(
+                    NetprobeApp._hotkey_label("[Esc / Enter]", tr(self.lang, "btn_back")),
+                    id="help-close",
+                    classes="modal-btn btn-primary",
+                )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key in ("escape", "enter", "question_mark", "f1"):
+            event.stop()
+            self.dismiss(None)
+        elif event.key == "down":
+            event.stop()
+            self.query_one(".picker-scroll", VerticalScroll).scroll_down(animate=False)
+        elif event.key == "up":
+            event.stop()
+            self.query_one(".picker-scroll", VerticalScroll).scroll_up(animate=False)
 
 
 class SnapshotUpdated(Message):
@@ -107,10 +168,12 @@ class NetprobeApp(App[None]):
         self._events_card: Static | None = None
 
     @staticmethod
-    def _hotkey_label(key_tag: str, desc: str) -> Text:
+    def _hotkey_label(key_tag: str, desc: str, show_help_badge: bool = False) -> Text:
         t = Text(no_wrap=True, overflow="ellipsis")
         t.append(key_tag, style=f"bold {THEME_ACCENT}")
         t.append(f" {desc}", style=THEME_MUTED)
+        if show_help_badge:
+            t.append("  ⓘ", style=f"bold {THEME_ACCENT}")
         return t
 
     @staticmethod
@@ -144,13 +207,13 @@ class NetprobeApp(App[None]):
                 yield Static(AUTHOR, id="compact-author")
                 with Horizontal(id="compact-btn-row"):
                     yield Button(
-                        self._hotkey_label("[?]", "Menú" if lang == "es" else "Menu"),
+                        self._hotkey_label("[?]", tr(lang, "cmp_menu")),
                         id="cmp-menu",
                         classes="compact-bar-btn",
                     )
                     yield Button(self._hotkey_label("[P]", "VPN"), id="cmp-vpn", classes="compact-bar-btn")
                     yield Button(
-                        self._hotkey_label("[Q]", "Salir" if lang == "es" else "Quit"),
+                        self._hotkey_label("[Q]", tr(lang, "hk_q")),
                         id="cmp-quit",
                         classes="compact-bar-btn",
                     )
@@ -158,9 +221,14 @@ class NetprobeApp(App[None]):
             with Vertical(id="bottom-dock"):
                 yield Static("", id="status-toast-row")
                 with Grid(id="hotkeys-grid"):
-                    for act, key_tag, lbl_es, lbl_en in _HOTKEY_DEFS:
-                        desc = lbl_es if lang == "es" else lbl_en
-                        yield Button(self._hotkey_label(key_tag, desc), id=f"hk-{act}", classes="hotkey-btn")
+                    for act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
+                        btn = Button(
+                            self._hotkey_label(key_tag, tr(lang, key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS)),
+                            id=f"hk-{act}",
+                            classes="hotkey-btn",
+                        )
+                        btn.tooltip = tr(lang, tip_key)
+                        yield btn
                 yield Static(self._footer_renderable(lang, self.size.width), id="footer-bar")
 
     def _header_titles_renderable(self, lang: str) -> Group:
@@ -168,11 +236,7 @@ class NetprobeApp(App[None]):
         title_line.append("NETPROBE", style=f"bold {THEME_ACCENT}")
         title_line.append("  |  ", style=THEME_BORDER)
         title_line.append(ORGANIZATION, style=f"bold {THEME_TEXT}")
-        sub = (
-            "Monitor de Continuidad y Diagnóstico de Red"
-            if lang == "es"
-            else "Network Continuity and Diagnostics Monitor"
-        )
+        sub = tr(lang, "app_subtitle")
         subtitle_line = Text(sub, style=THEME_MUTED, justify="center", no_wrap=True, overflow="ellipsis")
         mid_rule_w = max(len(title_line.plain), len(subtitle_line.plain))
         mid_divider = Text("─" * mid_rule_w, style=THEME_BORDER, justify="center", no_wrap=True, overflow="crop")
@@ -234,9 +298,37 @@ class NetprobeApp(App[None]):
             self._recovery_banner_until = 0.0
             self._update_header_banner()
 
+    def _on_notify(self, event: Any) -> None:
+        """Evict oldest notification so at most 2 toasts are ever visible at once."""
+        while len(self._notifications) >= 2:
+            oldest = next(iter(self._notifications))
+            del self._notifications[oldest]
+        super()._on_notify(event)
+
+    def show_toast(self, msg: str, severity: str = "information", title: str = "", timeout: float = 3.5) -> None:
+        """Display a native Textual toast while strictly capping visible toasts at 2."""
+        if not msg:
+            return
+        lang = self.monitor.language
+        default_title_key = (
+            "notify_title_error"
+            if severity == "error"
+            else ("notify_title_warn" if severity == "warning" else "notify_title_info")
+        )
+        eff_title = title or tr(lang, default_title_key)
+        self.notify(msg, title=eff_title, severity=severity, timeout=timeout)
+
     def _set_toast(self, msg: str, severity: str = "information", title: str = "") -> None:
-        if msg:
-            self.notify(msg, title=title or None, severity=severity, timeout=3.5)
+        self.show_toast(msg, severity=severity, title=title)
+
+    def action_help_quit(self) -> None:
+        """Override Textual's built-in Ctrl+C toast so it respects the active language."""
+        lang = self.monitor.language
+        self.show_toast(
+            tr(lang, "quit_toast_body"),
+            title=tr(lang, "quit_toast_title"),
+            severity="information",
+        )
 
     def _apply_responsive_classes(self, width: int) -> None:
         is_compact = width < 70
@@ -248,53 +340,74 @@ class NetprobeApp(App[None]):
         self._apply_responsive_classes(event.size.width)
         lang = self._snap.get("language", "en")
         self.query_one("#footer-bar", Static).update(self._footer_renderable(lang, event.size.width))
-        self._refresh_ui()
+        self._refresh_ui(width=event.size.width)
+
+    def _down_custom_sites(self) -> list[TargetState]:
+        seen: set[tuple[str, str, int, str]] = set()
+        down: list[TargetState] = []
+        for ic in self._snap.get("interfaces", []):
+            for s in ic.get("custom_sites", []):
+                if s.status == "DOWN" and not (ic.get("internet_status") == "DOWN" and s.mute_when_internet_down):
+                    key = (s.name, s.host, s.port, s.method)
+                    if key not in seen:
+                        seen.add(key)
+                        down.append(s)
+        return down
 
     def _has_active_outage(self) -> bool:
         snap = self._snap
         return bool(
             snap.get("internet_status") == "DOWN"
             or snap.get("dns_alert")
-            or any(
-                s.status == "DOWN"
-                and not (ic.get("internet_status") == "DOWN" and s.mute_when_internet_down)
-                for ic in snap.get("interfaces", [])
-                for s in ic.get("custom_sites", [])
-            )
+            or self._down_custom_sites()
         )
 
     def _update_header_banner(self) -> None:
         header = self.query_one("#shell-header", Container)
         alert_lbl = self.query_one("#header-alert-text", Static)
         lang = self._snap.get("language", "en")
-        has_outage = self._has_active_outage()
+        base_down = bool(
+            self._snap.get("internet_status") == "DOWN"
+            or self._snap.get("dns_alert")
+            or self._snap.get("flash") == "DOWN"
+        )
+        down_services = self._down_custom_sites()
+        has_outage = base_down or bool(down_services)
         if has_outage:
             self._recovery_banner_until = 0.0
         elif self._was_outage and self._snap.get("visual_mode"):
             self._recovery_banner_until = time.monotonic() + 3.5
         self._was_outage = has_outage
 
-        header.remove_class("alert-down", "alert-recovery")
-        if self._snap.get("visual_mode") and (has_outage or self._snap.get("flash") == "DOWN"):
-            msg = "▲ ALERTA: CAÍDA DE RED DETECTADA" if lang == "es" else "▲ ALERT: NETWORK OUTAGE DETECTED"
-            alert_lbl.update(msg)
+        header.remove_class("alert-down", "alert-service-down", "alert-recovery")
+        if self._snap.get("visual_mode") and base_down:
+            alert_lbl.update(tr(lang, "alert_banner_down"))
             header.add_class("alert-down")
+        elif self._snap.get("visual_mode") and down_services:
+            if len(down_services) == 1:
+                svc = down_services[0]
+                dest = svc.host if svc.method in ("icmp", "dns") else f"{svc.host}:{svc.port}"
+                msg = tr(lang, "alert_banner_service_one", name=svc.name, dest=dest)
+            else:
+                msg = tr(lang, "alert_banner_service_many", count=len(down_services))
+            alert_lbl.update(msg)
+            header.add_class("alert-service-down")
         elif self._snap.get("visual_mode") and (
             (self._recovery_banner_until and time.monotonic() < self._recovery_banner_until)
             or self._snap.get("flash") == "RECOVERY"
         ):
-            msg = "● CONEXIÓN RESTABLECIDA" if lang == "es" else "● CONNECTION RESTORED"
-            alert_lbl.update(msg)
+            alert_lbl.update(tr(lang, "alert_banner_recovery"))
             header.add_class("alert-recovery")
 
     def _update_labels_for_lang(self, lang: str) -> None:
         self.query_one("#header-titles", Static).update(self._header_titles_renderable(lang))
-        for act, key_tag, lbl_es, lbl_en in _HOTKEY_DEFS:
+        for act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
             btn = self.query_one(f"#hk-{act}", Button)
-            btn.label = self._hotkey_label(key_tag, lbl_es if lang == "es" else lbl_en)
-        self.query_one("#cmp-menu", Button).label = self._hotkey_label("[?]", "Menú" if lang == "es" else "Menu")
+            btn.label = self._hotkey_label(key_tag, tr(lang, key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS))
+            btn.tooltip = tr(lang, tip_key)
+        self.query_one("#cmp-menu", Button).label = self._hotkey_label("[?]", tr(lang, "cmp_menu"))
         self.query_one("#cmp-vpn", Button).label = self._hotkey_label("[P]", "VPN")
-        self.query_one("#cmp-quit", Button).label = self._hotkey_label("[Q]", "Salir" if lang == "es" else "Quit")
+        self.query_one("#cmp-quit", Button).label = self._hotkey_label("[Q]", tr(lang, "hk_q"))
         self.query_one("#footer-bar", Static).update(self._footer_renderable(lang, self.size.width))
 
     def _update_status_row(self) -> None:
@@ -318,7 +431,7 @@ class NetprobeApp(App[None]):
     def _build_diag_bar(self) -> Group:
         snap = self._snap
         lang = snap.get("language", "en")
-        compact = self.size.width < 100
+        compact = self.size.width < 110
         iface_snaps = snap.get("interfaces") or []
         vpn_mode = bool(snap.get("vpn_mode", False))
         vpn_redirected = bool(snap.get("vpn_redirected", False))
@@ -327,94 +440,67 @@ class NetprobeApp(App[None]):
         def _iface_disp_name(isnp: dict[str, Any]) -> str:
             return tr(lang, "iface_default_label") if isnp["name"] == "default" else isnp["name"]
 
-        def _iface_ip_label(isnp: dict[str, Any]) -> str:
-            if isnp["name"] == "default" and not isnp.get("ipv4"):
-                return tr(lang, "iface_default_ip")
-            return isnp["ipv4"] if (isnp.get("connected") and isnp.get("ipv4")) else tr(lang, "iface_disconnected")
-
-        title_left = Text(tr(lang, "panel_header_title"), style=f"bold {THEME_ACCENT}")
-
-        if len(iface_snaps) == 1:
-            only_iface = iface_snaps[0]
-            if only_iface["name"] == "default":
-                iface_summary = tr(lang, "iface_default_label")
-            elif only_iface.get("connected") and only_iface.get("ipv4"):
-                iface_summary = f"{only_iface['name']} ({only_iface['ipv4']})"
-            else:
-                iface_summary = only_iface["name"]
-        else:
-            iface_summary = ", ".join(i["name"] for i in iface_snaps) or "—"
-
-        iface_right = Text(no_wrap=True)
-        iface_right.append(f"{tr_resp(lang, 'label_interface', compact=compact)}: ", style=THEME_MUTED)
-        iface_right.append(iface_summary, style=THEME_ACCENT)
-        iface_right.append("  |  ", style=THEME_BORDER)
-        iface_right.append("VPN: ON" if vpn_mode else "VPN: OFF", style=f"bold {THEME_ACCENT}" if vpn_mode else THEME_MUTED)
-
-        header_top = Table.grid(expand=True)
-        header_top.add_column(ratio=1)
-        header_top.add_column(justify="right", no_wrap=True)
-        header_top.add_row(title_left, iface_right)
-
-        status_line_top = Text(no_wrap=True, overflow="ellipsis")
-        status_line_top.append(f"{tr(lang, 'label_status')}: ", style=THEME_MUTED)
-        header_extra: list[Any] = [status_line_top]
+        line1_left = Text(no_wrap=True, overflow="ellipsis")
+        line1_left.append(tr(lang, "panel_header_title"), style=f"bold {THEME_ACCENT}")
+        line1_left.append("  ·  ", style=THEME_BORDER)
 
         if is_multi:
             total = len(iface_snaps)
-            down_count = sum(1 for i in iface_snaps if i["internet_status"] == "DOWN")
+            down_ifaces = [i for i in iface_snaps if i["internet_status"] == "DOWN"]
+            down_count = len(down_ifaces)
             up_count = total - down_count
             any_dns = any(i.get("dns_alert") for i in iface_snaps if i["internet_status"] == "UP")
             if down_count > 0:
                 title = tr(lang, "banner_down") if total == 1 else tr(lang, "banner_multi_alert", down=down_count, total=total)
-                status_line_top.append(f"[● {title}]", style=f"bold {THEME_ERR}")
+                line1_left.append(f"● {title}", style=f"bold {THEME_ERR}")
+                if 0 < down_count <= 2:
+                    names = ", ".join(_iface_disp_name(i) for i in down_ifaces)
+                    line1_left.append(f" ({names})", style=THEME_ERR)
             elif vpn_redirected:
-                vpn_msg = "TRÁFICO POR VPN (DEFECTO SO OK)" if lang == "es" else "VPN ROUTED (OS DEFAULT OK)"
-                status_line_top.append(f"[VPN · {vpn_msg}]", style=f"bold {THEME_ACCENT}")
+                line1_left.append(f"● VPN · {tr(lang, 'vpn_routed_ok')}", style=f"bold {THEME_ACCENT}")
             elif any_dns:
                 title = tr(lang, "banner_dns") if total == 1 else tr(lang, "banner_multi_dns", up=up_count, total=total)
-                status_line_top.append(f"[● {title}]", style=f"bold {THEME_WARN}")
+                line1_left.append(f"● {title}", style=f"bold {THEME_WARN}")
             else:
                 title = tr(lang, "banner_ok") if total == 1 else tr(lang, "banner_multi_ok", up=up_count, total=total)
-                status_line_top.append(f"[● {title}]", style=f"bold {THEME_OK}")
-
-            pills = Text(no_wrap=True, overflow="ellipsis")
-            for idx, isnp in enumerate(iface_snaps):
-                if idx > 0:
-                    pills.append("  |  ", style=THEME_BORDER)
-                ip_lbl = _iface_ip_label(isnp)
-                if isnp["internet_status"] == "DOWN":
-                    badge, badge_style = "[FAIL]", f"bold {THEME_ERR}"
-                elif isnp.get("dns_alert"):
-                    badge, badge_style = "[WARN]", f"bold {THEME_WARN}"
-                else:
-                    badge, badge_style = "[OK]", f"bold {THEME_OK}"
-                pills.append(f"{badge} ", style=badge_style)
-                pills.append(f"{_iface_disp_name(isnp)} ", style=THEME_TEXT)
-                pills.append(f"({ip_lbl})", style=THEME_MUTED)
-            header_extra.append(pills)
+                line1_left.append(f"● {title}", style=f"bold {THEME_OK}")
         else:
             if snap["internet_status"] == "DOWN":
-                status_line_top.append(f"[● {tr(lang, 'banner_down')}]", style=f"bold {THEME_ERR}")
+                line1_left.append(f"● {tr(lang, 'banner_down')}", style=f"bold {THEME_ERR}")
             elif vpn_redirected:
-                vpn_msg = "TRÁFICO POR VPN (DEFECTO SO OK)" if lang == "es" else "VPN ROUTED (OS DEFAULT OK)"
-                status_line_top.append(f"[VPN · {vpn_msg}]", style=f"bold {THEME_ACCENT}")
+                line1_left.append(f"● VPN · {tr(lang, 'vpn_routed_ok')}", style=f"bold {THEME_ACCENT}")
             elif snap["dns_alert"]:
-                status_line_top.append(f"[● {tr(lang, 'banner_dns')}]", style=f"bold {THEME_WARN}")
+                line1_left.append(f"● {tr(lang, 'banner_dns')}", style=f"bold {THEME_WARN}")
             else:
-                status_line_top.append(f"[● {tr(lang, 'banner_ok')}]", style=f"bold {THEME_OK}")
+                line1_left.append(f"● {tr(lang, 'banner_ok')}", style=f"bold {THEME_OK}")
 
-        summary_line = Text(no_wrap=True, overflow="ellipsis")
-        summary_line.append(tr(lang, "stat_outages", count=snap["internet_outages"]), style=THEME_MUTED)
-        summary_line.append("  |  ", style=THEME_BORDER)
-        summary_line.append(tr_resp(lang, "stat_avail", compact=compact, pct=snap["availability"]), style=THEME_MUTED)
-        summary_line.append("  |  ", style=THEME_BORDER)
-        summary_line.append(tr(lang, "stat_session", dur=format_duration(snap["uptime_s"])), style=THEME_MUTED)
+        vpn_badge = Text(
+            "VPN: ON" if vpn_mode else "VPN: OFF",
+            style=f"bold {THEME_ACCENT}" if vpn_mode else THEME_MUTED,
+            no_wrap=True,
+        )
+
+        header_top = Table.grid(expand=True)
+        header_top.add_column(ratio=1)
+        header_top.add_column(justify="right", no_wrap=True)
+        header_top.add_row(line1_left, vpn_badge)
+
+        kpi_left = Text(no_wrap=True, overflow="ellipsis")
+        kpi_left.append(tr(lang, "stat_outages", count=snap["internet_outages"]), style=THEME_MUTED)
+        kpi_left.append("  |  ", style=THEME_BORDER)
+        kpi_left.append(tr_resp(lang, "stat_avail", compact=compact, pct=snap["availability"]), style=THEME_MUTED)
         if snap.get("last_reconnect"):
-            summary_line.append("  |  ", style=THEME_BORDER)
-            summary_line.append(tr(lang, "stat_last_outage", summary=snap["last_reconnect"]), style=THEME_WARN)
+            kpi_left.append("  |  ", style=THEME_BORDER)
+            kpi_left.append(tr(lang, "stat_last_outage", summary=snap["last_reconnect"]), style=THEME_WARN)
 
-        return Group(header_top, *header_extra, summary_line)
+        kpi_right = Text(tr(lang, "stat_session", dur=format_duration(snap["uptime_s"])), style=THEME_MUTED, no_wrap=True)
+
+        kpi_grid = Table.grid(expand=True)
+        kpi_grid.add_column(ratio=1)
+        kpi_grid.add_column(justify="right", no_wrap=True)
+        kpi_grid.add_row(kpi_left, kpi_right)
+
+        return Group(header_top, kpi_grid)
 
     @staticmethod
     def _render_braille_chart(
@@ -509,36 +595,39 @@ class NetprobeApp(App[None]):
         snap = self._snap
         lang = snap.get("language", "en")
         profile = snap.get("profile")
-        vpn_redirected = bool(snap.get("vpn_redirected", False))
-        width = max(40, self.size.width - 8)
-        compact = width < 96
+        term_w = self.size.width
+        width = max(40, term_w - 8)
+        tier = "compact" if term_w < 70 else ("medium" if term_w < 110 else "wide")
 
         tbl = Table(expand=True, box=None, padding=(0, 1), header_style=f"bold {THEME_MUTED}")
-        if compact:
-            tbl.add_column(tr(lang, "col_name"), ratio=3, no_wrap=True, overflow="ellipsis")
-            tbl.add_column(tr(lang, "col_status"), ratio=3, no_wrap=True, overflow="ellipsis")
+        if tier == "compact":
+            tbl.add_column(tr(lang, "col_name"), ratio=3, min_width=14, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_status"), ratio=3, min_width=14, no_wrap=True, overflow="ellipsis")
             tbl.add_column(tr(lang, "col_latency"), justify="right", width=9, no_wrap=True)
+        elif tier == "medium":
+            tbl.add_column(tr(lang, "col_name"), ratio=3, min_width=16, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_host"), ratio=4, min_width=18, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_status"), ratio=3, min_width=16, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_latency"), justify="right", width=9, no_wrap=True)
+            tbl.add_column(tr(lang, "col_down"), justify="right", width=6, no_wrap=True)
         else:
-            tbl.add_column(tr(lang, "col_group"), width=10, no_wrap=True)
-            tbl.add_column(tr(lang, "col_name"), ratio=2, no_wrap=True, overflow="ellipsis")
-            tbl.add_column(tr(lang, "col_host"), ratio=3, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_group"), width=8, no_wrap=True)
+            tbl.add_column(tr(lang, "col_name"), ratio=3, min_width=15, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_host"), ratio=4, min_width=20, no_wrap=True, overflow="ellipsis")
             tbl.add_column(tr(lang, "col_method"), width=6, no_wrap=True)
-            tbl.add_column(tr(lang, "col_status"), ratio=4, no_wrap=True, overflow="ellipsis")
+            tbl.add_column(tr(lang, "col_status"), ratio=3, min_width=16, no_wrap=True, overflow="ellipsis")
             tbl.add_column(tr(lang, "col_latency"), justify="right", width=9, no_wrap=True)
-            tbl.add_column(tr(lang, "col_down"), justify="right", width=7, no_wrap=True)
-            tbl.add_column("Hora" if lang == "es" else "Time", justify="right", width=8, no_wrap=True)
+            tbl.add_column(tr(lang, "col_down"), justify="right", width=6, no_wrap=True)
+            tbl.add_column(tr(lang, "col_time"), justify="right", width=8, no_wrap=True)
 
         disp_if = tr(lang, "iface_default_label") if isnp["name"] == "default" else isnp["name"]
         if isnp["name"] == "default":
             ip_lbl = tr(lang, "iface_default_ip")
-            chart_ip_lbl = ip_lbl
         elif isnp.get("ipv4"):
             gw_ip = isnp.get("gateway_ip") or ""
-            ip_lbl = f"{isnp['ipv4']} (GW {gw_ip})" if gw_ip else isnp["ipv4"]
-            chart_ip_lbl = f"{isnp['ipv4']} · GW {gw_ip}" if gw_ip else isnp["ipv4"]
+            ip_lbl = f"{isnp['ipv4']} · GW {gw_ip}" if gw_ip else isnp["ipv4"]
         else:
             ip_lbl = tr(lang, "iface_disconnected")
-            chart_ip_lbl = ip_lbl
 
         if isnp["internet_status"] == "DOWN":
             if_st = Text("[FAIL]", style=f"bold {THEME_ERR}")
@@ -547,19 +636,28 @@ class NetprobeApp(App[None]):
         else:
             if_st = Text("[OK]", style=f"bold {THEME_OK}")
 
-        if compact:
-            tbl.add_row(Text(disp_if, style=f"bold {THEME_ACCENT}"), if_st, Text("—", style=THEME_MUTED))
-        else:
-            tbl.add_row(
-                Text("NIC", style=f"bold {THEME_ACCENT}"),
-                Text(disp_if, style=f"bold {THEME_ACCENT}"),
-                Text(ip_lbl, style=THEME_MUTED),
-                Text("—", style=THEME_MUTED),
-                if_st,
-                Text("—", style=THEME_MUTED),
-                Text(str(isnp.get("internet_outages", 0)), style=THEME_MUTED),
-                Text("—", style=THEME_MUTED),
-            )
+        nic_left = Text(no_wrap=True, overflow="ellipsis")
+        nic_left.append("NIC  ", style=f"bold {THEME_ACCENT}")
+        nic_left.append(disp_if, style=f"bold {THEME_TEXT}")
+        nic_left.append("  ·  ", style=THEME_BORDER)
+        nic_left.append(ip_lbl, style=THEME_MUTED)
+
+        last_ts = next(
+            (r.last_check for r in isnp["references"] if getattr(r, "last_check", "--:--:--") != "--:--:--"),
+            "",
+        )
+        nic_right = Text(no_wrap=True)
+        nic_right.append_text(if_st)
+        nic_right.append("  |  ", style=THEME_BORDER)
+        nic_right.append(tr(lang, "stat_outages", count=isnp.get("internet_outages", 0)), style=THEME_MUTED)
+        if last_ts:
+            nic_right.append("  |  ", style=THEME_BORDER)
+            nic_right.append(last_ts, style=THEME_MUTED)
+
+        nic_header = Table.grid(expand=True, padding=(0, 1))
+        nic_header.add_column(ratio=1)
+        nic_header.add_column(justify="right", no_wrap=True)
+        nic_header.add_row(nic_left, nic_right)
 
         def _add_target(group_key: str, obj: TargetState) -> None:
             grp_lbl = tr(lang, group_key)
@@ -572,8 +670,16 @@ class NetprobeApp(App[None]):
             lat_lbl = f"{obj.latency_ms:.0f} ms" if obj.latency_ms is not None else "—"
             lat_col = _latency_style(obj.latency_ms, is_dns=(obj.group == "dns"), profile=profile)
             dest = obj.host if obj.method in ("icmp", "dns") else f"{obj.host}:{obj.port}"
-            if compact:
+            if tier == "compact":
                 tbl.add_row(Text(t_name, style=THEME_TEXT), Text(st_lbl, style=st_col), Text(lat_lbl, style=lat_col))
+            elif tier == "medium":
+                tbl.add_row(
+                    Text(t_name, style=THEME_TEXT),
+                    Text(dest, style=THEME_MUTED),
+                    Text(st_lbl, style=st_col),
+                    Text(lat_lbl, style=lat_col),
+                    Text(str(obj.outage_count), style=THEME_MUTED),
+                )
             else:
                 tbl.add_row(
                     Text(grp_lbl, style=THEME_MUTED),
@@ -601,14 +707,12 @@ class NetprobeApp(App[None]):
             lang=lang,
             chart_width=max(16, width - 10),
             profile=profile,
-            compact=self.size.width < 100,
+            compact=self.size.width < 110,
         )
-        chart_title = (
-            f"Latencia (ms) · {disp_if} ({chart_ip_lbl})"
-            if lang == "es"
-            else f"Latency (ms) · {disp_if} ({chart_ip_lbl})"
-        )
+        chart_title = tr(lang, "chart_latency_iface", iface=disp_if)
         return Group(
+            nic_header,
+            Rule(style=THEME_BORDER),
             tbl,
             Rule(style=THEME_BORDER),
             Text(chart_title, style=THEME_MUTED),
@@ -681,8 +785,11 @@ class NetprobeApp(App[None]):
 
         body_scroll = self.query_one("#compact-body", VerticalScroll)
         body_scroll.remove_children()
-        name_w = max(10, self.size.width - 20)
-        lines: list[Text] = []
+        tbl = Table.grid(expand=True)
+        tbl.add_column(ratio=1, min_width=8, no_wrap=True, overflow="ellipsis")
+        tbl.add_column(width=7, no_wrap=True)
+        tbl.add_column(width=7, justify="right", no_wrap=True)
+
         for isnp in if_list:
             disp_if = tr(lang, "iface_default_label") if isnp["name"] == "default" else isnp["name"]
             if isnp["internet_status"] == "DOWN":
@@ -691,11 +798,11 @@ class NetprobeApp(App[None]):
                 if_st, if_col = "[WARN]", f"bold {THEME_WARN}"
             else:
                 if_st, if_col = "[OK]", f"bold {THEME_OK}"
-            row = Text(no_wrap=True, overflow="ellipsis")
-            row.append(f"{disp_if[:name_w]:<{name_w}} ", style=f"bold {THEME_ACCENT}")
-            row.append(f"{if_st:<6} ", style=if_col)
-            row.append("—", style=THEME_MUTED)
-            lines.append(row)
+            tbl.add_row(
+                Text(disp_if, style=f"bold {THEME_ACCENT}"),
+                Text(if_st, style=if_col),
+                Text("—", style=THEME_MUTED),
+            )
 
             targets: list[TargetState] = list(isnp["references"])
             if isnp.get("dns") is not None:
@@ -713,17 +820,18 @@ class NetprobeApp(App[None]):
                 st_col = THEME_OK if obj.status == "UP" else (f"bold {THEME_ERR}" if obj.status == "DOWN" else THEME_MUTED)
                 lat_lbl = f"{obj.latency_ms:.0f} ms" if obj.latency_ms is not None else "-"
                 lat_col = _latency_style(obj.latency_ms, is_dns=(obj.group == "dns"), profile=profile)
-                trow = Text(no_wrap=True, overflow="ellipsis")
-                trow.append(f" {t_name[:name_w - 1]:<{name_w - 1}} ", style=THEME_TEXT)
-                trow.append(f"{st_lbl:<6} ", style=st_col)
-                trow.append(f"{lat_lbl:>7}", style=lat_col)
-                lines.append(trow)
-        body_scroll.mount(Static(Group(*lines)))
+                tbl.add_row(
+                    Text(f" {t_name}", style=THEME_TEXT),
+                    Text(st_lbl, style=st_col),
+                    Text(lat_lbl, style=lat_col),
+                )
+        body_scroll.mount(Static(tbl))
 
-    def _refresh_ui(self) -> None:
+    def _refresh_ui(self, width: int | None = None) -> None:
+        eff_w = self.size.width if width is None else width
         self._update_header_banner()
         self._update_status_row()
-        if self.size.width < 70:
+        if eff_w < 70:
             self._refresh_compact()
         else:
             self._refresh_dashboard()
@@ -757,7 +865,7 @@ class NetprobeApp(App[None]):
                     self.push_screen(HostFormModal(self.monitor, mode="edit_service", edit_index=real_idx), _after_edit)
             self.push_screen(EditPickerModal(self.monitor), _after_pick)
         elif action == "d":
-            if not self.monitor.config["custom_sites"]:
+            if not self.monitor.config["custom_sites"] and not self.monitor.config["internet_references"]:
                 self._set_toast(tr(lang, "msg_no_sites"), severity="warning")
                 return
             def _after_rm(res: tuple[bool, str] | None) -> None:
@@ -780,7 +888,7 @@ class NetprobeApp(App[None]):
                 self.monitor.set_vpn_mode(False)
                 self._snap = self.monitor.get_snapshot()
                 self._refresh_ui()
-                self._set_toast("Modo VPN: OFF" if lang == "es" else "VPN Mode: OFF", severity="information")
+                self._set_toast(tr(lang, "msg_vpn_off"), severity="information")
             else:
                 ifaces_cfg = self.monitor.config.get("interfaces", ["default"])
                 if ifaces_cfg and ifaces_cfg != ["default"]:
@@ -789,18 +897,18 @@ class NetprobeApp(App[None]):
                             self.monitor.set_vpn_mode(True, use_temp_default=True)
                             self._snap = self.monitor.get_snapshot()
                             self._refresh_ui()
-                            self._set_toast("VPN: ON (Defecto SO)" if lang == "es" else "VPN: ON (OS Default)", severity="information")
+                            self._set_toast(tr(lang, "msg_vpn_on_default"), severity="information")
                         elif choice == "keep":
                             self.monitor.set_vpn_mode(True, use_temp_default=False)
                             self._snap = self.monitor.get_snapshot()
                             self._refresh_ui()
-                            self._set_toast("VPN: ON", severity="information")
+                            self._set_toast(tr(lang, "msg_vpn_on"), severity="information")
                     self.push_screen(VpnConfirmModal(lang), _after_vpn)
                 else:
                     self.monitor.set_vpn_mode(True, use_temp_default=False)
                     self._snap = self.monitor.get_snapshot()
                     self._refresh_ui()
-                    self._set_toast("Modo VPN: ON" if lang == "es" else "VPN Mode: ON", severity="information")
+                    self._set_toast(tr(lang, "msg_vpn_on"), severity="information")
         elif action == "b":
             mode = self.monitor.toggle_alarm_mode()
             mode_lbl = tr(lang, "mode_continuity" if mode == "continuity" else "mode_events").lower()
@@ -835,11 +943,16 @@ class NetprobeApp(App[None]):
                     self._refresh_ui()
                     self._set_toast(msg, severity="information")
             self.push_screen(ResetConfirmModal(lang), _after_reset)
+        elif action == "f1":
+            self.push_screen(HelpModal(lang))
         elif action == "?":
-            def _after_menu(choice: str | None) -> None:
-                if choice:
-                    self._trigger_action(choice)
-            self.push_screen(QuickMenuModal(lang), _after_menu)
+            if self.size.width < 70:
+                def _after_menu(choice: str | None) -> None:
+                    if choice:
+                        self._trigger_action(choice)
+                self.push_screen(QuickMenuModal(lang), _after_menu)
+            else:
+                self.push_screen(HelpModal(lang))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
@@ -859,6 +972,9 @@ class NetprobeApp(App[None]):
         if key == "question_mark":
             event.stop()
             self._trigger_action("?")
+        elif key == "f1":
+            event.stop()
+            self._trigger_action("f1")
         elif key in ("a", "e", "d", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q"):
             event.stop()
             self._trigger_action(key)

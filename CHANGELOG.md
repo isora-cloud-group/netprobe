@@ -5,28 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
-## [1.4.1-beta.1] - 2026-12-25 (Pre-release)
+## [1.4.0] - 2026-12-26
 
 ### Added
-- **Continuous Braille Latency Charts:** Replaced block sparklines in `NetprobeApp` with high-resolution (`2×4` Braille) continuous line charts colored by latency thresholds (green/amber/red) and left-aligned stats.
-- **Native Textual UX (`Checkbox`, `SelectionList`, `self.notify`):** Upgraded boolean toggles (`HostFormModal`, `DnsFormModal`) to native `Checkbox`, multi-select lists (`InterfacesModal`, `ActiveInterfacesModal`) to native `SelectionList`, and notifications to floating `self.notify` toasts.
-
-### Fixed
-- **v1.3.0 Alert & Visual Banner Parity:** Restored `main` (`v1.3.0`) outage detection and header banner rules on explicitly selected interfaces (`[FAIL]`, `AudioEngine`, and solid `.alert-down` header banner) even when `vpn_mode` is active.
-- **Gapless WAV Audio Playback:** Cached and played complete `TONES` sequences in a single `_generate_sequence_wav` buffer to eliminate Windows driver open/close latency between pulses.
-- **Textual Stability & Modal Focus:** Reused interface cards in `_refresh_dashboard()` to prevent `DuplicateIds` on rapid interface switches and fixed `HostFormModal` `Enter` handling when `Cancel` is focused.
-
-## [1.4.0-beta.1] - 2026-12-25 (Pre-release)
-
-> Beta pre-release undergoing visual polish before `v1.4.0` stable.
-
-### Added
-- **Textual TUI Migration & Native Mouse Support:** Added `NetprobeApp` ([netprobe/tui/textual_app.py](netprobe/tui/textual_app.py)), [netprobe.tcss](netprobe/tui/netprobe.tcss), and `ModalScreen` dialogs ([netprobe/tui/modals.py](netprobe/tui/modals.py)) with mouse clicks on the bottom 4×3 hotkey bar, modal buttons/toggles, wheel scrolling, and clickable column sorting in `[H] History`, while preserving all keyboard shortcuts and the Rich outer-shell aesthetic.
+- **Textual TUI Migration & Native Mouse Support:** Added `NetprobeApp` ([netprobe/tui/textual_app.py](netprobe/tui/textual_app.py)), [netprobe.tcss](netprobe/tui/netprobe.tcss), and `ModalScreen` dialogs ([netprobe/tui/modals.py](netprobe/tui/modals.py)) with mouse clicks on the bottom 4×3 hotkey bar, modal buttons/toggles, wheel scrolling, and clickable column sorting in `[H] History`, preserving 100% of keyboard shortcuts.
+- **Continuous Braille Latency Charts & Native Widgets:** Replaced block sparklines in `NetprobeApp` with high-resolution (`2×4` Braille) continuous line charts colored by latency thresholds, upgraded boolean toggles (`HostFormModal`, `DnsFormModal`) to native `Checkbox`, multi-select lists (`InterfacesModal`, `ActiveInterfacesModal`) to native `SelectionList`, and notifications to floating `self.notify` toasts (strictly capped at 2 visible toasts).
+- **Contextual Help (`ⓘ` + `[?]` / `[F1]`):** Added blue `ⓘ` badges and native mouse tooltips to Host/Mode options alongside a keyboard-accessible `HelpModal` (`[F1]` / `[?]`), plus full `ES`/`EN` i18n coverage including the localized `Ctrl+C` quit toast.
 - **Isolated `.venv` Launchers:** Added `run.ps1`, `run.bat`, and `run.sh` to auto-create `.venv/`, install `requirements.txt` (`textual`, `rich`) on first run or hash change, and forward all CLI arguments.
 
+### Changed
+- **3-Breakpoint Responsive Layout & Scalable Executive Header:** Reorganized `#diag-bar` into a 2-line / 2-zone executive header (no inline NIC/IP lists), added 3 width breakpoints (`≥ 110`, `70–109`, `< 70` cols), and protected latency units (`ms`) from truncating before target names in compact sidecar mode.
+- **Refined Footer & Modals:** Added a subtle horizontal divider between status modes and the hotkey grid, cleaned up `CreditsModal` links (`Website | LinkedIn`) and copyright (`© 2026 Sandra Gabriela Puerto Torres | Apache-2.0`), defaulted focus to `Back` instead of destructive `Reset`, anchored the 2-row footer with dynamic aligned columns in `InterfacesModal`, and removed legacy `v1.3` duplicate hint lines.
+- **Optimized Event History (`[H]`):** Capped rendered table rows at the latest 500 entries to prevent UI freezes while displaying the true live record count in the title (`N records (latest 500)`), removed the redundant `TZ` column, and normalized ISO 8601 timestamps to local system time (`.astimezone()`).
+- **Direct `Home` / `End` Navigation & `Delete Site` for `Internet` Targets:** Bound direct `Home`/`End` keys across all scrollable views and modals (without intercepting `Input` cursors), and enabled `[D] Delete Site` for `Internet` references as well as `Service` targets.
+
 ### Fixed
-- **Core Concurrency & Probe Accuracy:** Moved VPN OS-default check outside `self._lock`, evaluated `_vpn_redirected` before global WAN outage alarms, added `_config_generation` to drop stale in-flight probe results, separated `SITE_DOWN` continuity pulses from `CONTINUITY_PULSE`, and updated bound `check_tcp` to parse literal IPv4 addresses directly and time only `sock.connect`.
-- **Persistence, DNS, Audio & Audit:** Switched `save_config` and `_migrate_header_if_needed` to atomic `.tmp` + `os.replace` writes, deduplicated OS `getaddrinfo` daemon threads in `check_dns`, implemented `AudioEngine.clear_active()` preserving the `None` shutdown sentinel, surfaced legacy log migration warnings in `cli.py`, and included `*.tcss` in `audit.py` inventory/decompilation.
+- **Core Concurrency, Probe Accuracy & Gapless WAV Audio:** Moved VPN OS-default check outside `self._lock`, evaluated `_vpn_redirected` before global WAN outage alarms (preserving `v1.3.0` alert parity on explicitly selected NICs), added `_config_generation` to discard stale in-flight probe results, separated `SITE_DOWN` from `CONTINUITY_PULSE`, cached complete `TONES` sequences in `_generate_sequence_wav`, switched `save_config` and `_migrate_header_if_needed` to atomic `.tmp` + `os.replace` writes, deduplicated OS `getaddrinfo` daemon threads, and added `AudioEngine.clear_active()`.
+- **Textual Stability:** Reused interface cards in `_refresh_dashboard()` to prevent `DuplicateIds` on rapid interface switches, passed `event.size.width` directly in `on_resize()`, and stopped `HistoryModal` polling timers cleanly in `on_unmount()`.
 
 ## [1.3.0] - 2026-12-25
 

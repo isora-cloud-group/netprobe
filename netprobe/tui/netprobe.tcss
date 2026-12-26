@@ -25,30 +25,26 @@ Screen {
 
 /* ---------- Shell header ---------- */
 #shell-header {
-    height: 3;
+    height: 4;
     width: 100%;
+    margin: 0;
     padding: 0 1;
     background: #121212;
     border-bottom: solid #555555;
-    box-sizing: content-box;
+    box-sizing: border-box;
+    overflow: hidden;
 }
 
 #shell-header.alert-down {
-    background: #7a1f1f;
-    color: #ffffff;
     border-bottom: solid #f44747;
-    content-align: center middle;
-    text-align: center;
-    text-style: bold;
+}
+
+#shell-header.alert-service-down {
+    border-bottom: solid #cca700;
 }
 
 #shell-header.alert-recovery {
-    background: #1f4d2a;
-    color: #e6ffe6;
     border-bottom: solid #6a9955;
-    content-align: center middle;
-    text-align: center;
-    text-style: bold;
 }
 
 #header-normal-row {
@@ -60,18 +56,40 @@ Screen {
 #header-alert-text {
     width: 100%;
     height: 3;
+    margin: 0;
+    padding: 0 1;
     content-align: center middle;
     text-align: center;
     text-style: bold;
     display: none;
 }
 
+#shell-header.alert-down #header-alert-text {
+    display: block;
+    background: #7a1f1f;
+    color: #ffffff;
+}
+
+#shell-header.alert-service-down #header-alert-text {
+    display: block;
+    background: #6b5300;
+    color: #fff8dc;
+}
+
+#shell-header.alert-recovery #header-alert-text {
+    display: block;
+    background: #1f4d2a;
+    color: #e6ffe6;
+}
+
 #shell-header.alert-down #header-normal-row,
+#shell-header.alert-service-down #header-normal-row,
 #shell-header.alert-recovery #header-normal-row {
     display: none;
 }
 
 #shell-header.alert-down #header-alert-text,
+#shell-header.alert-service-down #header-alert-text,
 #shell-header.alert-recovery #header-alert-text {
     display: block;
 }
@@ -208,9 +226,10 @@ Screen {
 
 #status-toast-row {
     width: 100%;
-    height: 1;
+    height: 2;
     content-align: center middle;
     text-align: center;
+    border-bottom: solid #555555;
 }
 
 #hotkeys-grid {
@@ -302,6 +321,37 @@ ModalScreen {
     max-width: 68;
 }
 
+.modal-box.modal-ifaces {
+    width: 92%;
+    max-width: 118;
+    height: auto;
+    padding: 1 2 0 2;
+}
+
+.modal-ifaces #ifaces-sel {
+    height: auto;
+    min-height: 3;
+    max-height: 16;
+}
+
+.modal-ifaces #iface-error {
+    margin-top: 0;
+}
+
+.modal-ifaces .modal-hint-center {
+    margin-top: 1;
+    padding-top: 0;
+}
+
+#ifaces-footer {
+    width: 100%;
+    height: auto;
+    margin-top: 1;
+    border-top: solid #555555;
+    padding-top: 1;
+    padding-bottom: 1;
+}
+
 .modal-title {
     width: 100%;
     height: 2;
@@ -317,6 +367,10 @@ ModalScreen {
     height: auto;
     color: #808080;
     margin-top: 1;
+}
+
+.modal-hint.modal-hint-center {
+    text-align: center;
 }
 
 .modal-error {
@@ -344,6 +398,18 @@ ModalScreen {
     padding-top: 1;
 }
 
+.modal-btn-bar.modal-btn-row-top {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+
+.modal-btn-bar.modal-btn-row-bottom {
+    margin-top: 1;
+    padding-top: 0;
+    border-top: none;
+}
+
 .modal-btn {
     margin: 0 1;
     min-width: 12;
@@ -359,14 +425,23 @@ ModalScreen {
     color: #ffffff;
 }
 
+.modal-btn:focus {
+    background: #3a6fa3;
+    color: #ffffff;
+    text-style: bold;
+}
+
 .modal-btn.btn-primary {
     background: #264f78;
     color: #ffffff;
     text-style: bold;
 }
 
-.modal-btn.btn-primary:hover {
+.modal-btn.btn-primary:hover,
+.modal-btn.btn-primary:focus {
     background: #3a6fa3;
+    color: #ffffff;
+    text-style: bold;
 }
 
 .modal-btn.btn-danger {
@@ -374,8 +449,11 @@ ModalScreen {
     color: #ffffff;
 }
 
-.modal-btn.btn-danger:hover {
+.modal-btn.btn-danger:hover,
+.modal-btn.btn-danger:focus {
     background: #8f2d2d;
+    color: #ffffff;
+    text-style: bold;
 }
 
 .form-row {
@@ -554,4 +632,11 @@ ModalScreen {
     height: 1;
     text-align: center;
     color: #808080;
+}
+
+Tooltip {
+    background: #1e1e1e;
+    color: #d4d4d4;
+    border: round #569cd6;
+    padding: 0 1;
 }

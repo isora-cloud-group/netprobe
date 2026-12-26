@@ -119,7 +119,8 @@ def render_compact(snap: dict[str, Any], ui: Any, width: int, height: int) -> An
     header.append(f"OK {up_if}/{total_if}", style=ok_style)
 
     body_lines: list[Text] = []
-    name_w = max(10, width - 20)
+    avail_w = max(24, width - 2)
+    name_w = max(8, avail_w - 15)
 
     for isnp in iface_snaps:
         disp_if = tr(lang, "iface_default_label") if isnp["name"] == "default" else isnp["name"]
@@ -130,10 +131,11 @@ def render_compact(snap: dict[str, Any], ui: Any, width: int, height: int) -> An
         else:
             if_st, if_col = "[OK]", f"bold {THEME_OK}"
 
-        if_row = Text(no_wrap=True, overflow="ellipsis")
-        if_row.append(f"{disp_if[:name_w]:<{name_w}} ", style=f"bold {THEME_ACCENT}")
+        if_row = Text(no_wrap=True, overflow="crop")
+        disp_lbl = disp_if if len(disp_if) <= name_w else f"{disp_if[:name_w - 1]}…"
+        if_row.append(f"{disp_lbl:<{name_w}} ", style=f"bold {THEME_ACCENT}")
         if_row.append(f"{if_st:<6} ", style=if_col)
-        if_row.append("—", style=THEME_MUTED)
+        if_row.append(f"{'—':>7}", style=THEME_MUTED)
         body_lines.append(if_row)
 
         targets: list[TargetState] = list(isnp["references"])
@@ -152,8 +154,10 @@ def render_compact(snap: dict[str, Any], ui: Any, width: int, height: int) -> An
             st_lbl, st_col = _short_status(obj)
             lat_lbl = f"{obj.latency_ms:.0f} ms" if obj.latency_ms is not None else "-"
             lat_col = _latency_style(obj.latency_ms, is_dns=(obj.group == "dns"), profile=profile)
-            row = Text(no_wrap=True, overflow="ellipsis")
-            row.append(f" {t_name[:name_w - 1]:<{name_w - 1}} ", style=THEME_TEXT)
+            row = Text(no_wrap=True, overflow="crop")
+            max_t = max(6, name_w - 1)
+            t_lbl = t_name if len(t_name) <= max_t else f"{t_name[:max_t - 1]}…"
+            row.append(f" {t_lbl:<{max_t}} ", style=THEME_TEXT)
             row.append(f"{st_lbl:<6} ", style=st_col)
             row.append(f"{lat_lbl:>7}", style=lat_col)
             body_lines.append(row)

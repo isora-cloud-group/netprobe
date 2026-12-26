@@ -477,9 +477,30 @@ class OutageLogger:
                 self.write_error = f"Error writing {self.path.name}: {exc}"
             return self.write_error
 
-    def read_history(self, limit: int = 500) -> list[dict[str, str]]:
-        """Read the latest outage log entries (newest first), bounded in memory."""
-        tail: deque[dict[str, str]] = deque(maxlen=max(1, limit))
+    def count_history(self) -> int:
+        """Count total non-header log entries across rotated and active CSV files."""
+        total = 0
+        paths = [self.path.with_name(f"{self.path.name}.1"), self.path]
+        with self._lock:
+            for p in paths:
+                if not p.is_file():
+                    continue
+                try:
+                    with p.open("r", encoding="utf-8", errors="replace") as fh:
+                        for line in fh:
+                            stripped = line.strip()
+                            if not stripped or stripped.startswith("timestamp,"):
+                                continue
+                            total += 1
+                except OSError:
+                    continue
+        return total
+
+    def read_history(self, limit: int | None = 500) -> list[dict[str, str]]:
+        """Read outage log entries (newest first). Defaults to the latest 500 entries."""
+        tail: deque[dict[str, str]] | list[dict[str, str]] = (
+            deque(maxlen=limit) if (limit is not None and limit > 0) else []
+        )
         paths = [self.path.with_name(f"{self.path.name}.1"), self.path]
         with self._lock:
             for p in paths:

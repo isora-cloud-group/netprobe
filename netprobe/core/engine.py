@@ -576,7 +576,7 @@ class ContinuityMonitor:
             return
         if (
             self.config["alarm_mode"] == "continuity"
-            and (now - self._last_pulse_ts) >= float(self.config["continuity_pulse_s"])
+            and (now - self._last_pulse_ts) >= (float(self.config["continuity_pulse_s"]) / 2.0)
         ):
             base_outage = any(
                 c.alert_enabled and (c.internet_status == "DOWN" or c.dns_alert_active)
@@ -840,6 +840,19 @@ class ContinuityMonitor:
             removed = self.config["custom_sites"].pop(index)
             self._config_generation += 1
             self._sync_custom_sites_to_contexts()
+            self._persist()
+            lang = self.language
+        return True, tr(lang, "msg_site_removed", name=removed["name"], host=removed["host"], port=removed["port"])
+
+    def remove_reference(self, index: int) -> tuple[bool, str]:
+        with self._lock:
+            if index < 0 or index >= len(self.config["internet_references"]):
+                return False, tr(self.language, "msg_invalid_index")
+            if len(self.config["internet_references"]) <= 1:
+                return False, tr(self.language, "msg_ref_keep_one")
+            removed = self.config["internet_references"].pop(index)
+            self._config_generation += 1
+            self._sync_references_to_contexts()
             self._persist()
             lang = self.language
         return True, tr(lang, "msg_site_removed", name=removed["name"], host=removed["host"], port=removed["port"])
