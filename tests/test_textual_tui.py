@@ -3193,7 +3193,8 @@ def test_v1_8_packaging_files_and_workflow_structure() -> None:
     assert iss.is_file()
     iss_txt = iss.read_text(encoding="utf-8")
     assert "AppName=Netprobe" in iss_txt
-    assert "AppPublisher=Isora Cloud Group" in iss_txt
+    assert "AppPublisher=Sandra Puerto" in iss_txt
+    assert "VersionInfoCompany=Sandra Puerto" in iss_txt
     assert "DisableDirPage=no" in iss_txt
     assert "PrivilegesRequired=lowest" in iss_txt
     assert "PrivilegesRequiredOverridesAllowed=dialog" in iss_txt
@@ -3214,6 +3215,8 @@ def test_v1_8_packaging_files_and_workflow_structure() -> None:
     assert "uv export --frozen" in wf_txt
     assert "Netprobe-Setup.exe" in wf_txt
     assert "Netprobe-Setup.exe.sha256" in wf_txt
+    assert "VT_API_KEY" in wf_txt
+    assert "virustotal.com/api/v3/files" in wf_txt
     assert "generate_release_notes: true" in wf_txt
 
     gi_lines = [ln.strip() for ln in gitignore.read_text(encoding="utf-8").splitlines()]

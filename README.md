@@ -154,8 +154,8 @@ python -m netprobe --audit
 
 ## 7. Attribution & License
 
-- **Umbrella Organization:** [Isora Cloud Group](https://isora.com.co)
-- **Architect & Designer:** [Sandra Gabriela Puerto Torres (SGPT)](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
+- **Author & Architect:** [Sandra Puerto](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
+- **Project Hosting:** [Isora Cloud Group](https://isora.com.co)
 - **AI Engineering:** Google Antigravity AI
-- **Contact:** `contact@isora.com.co` | **Security:** `security@isora.com.co`
-- **License:** [Apache License, Version 2.0](LICENSE) (`© 2026 Sandra Gabriela Puerto Torres`)
+- **Contact & Support:** `contact@isora.com.co` | **Security:** `security@isora.com.co`
+- **License:** [Apache License, Version 2.0](LICENSE) (`© 2026 Sandra Puerto`)

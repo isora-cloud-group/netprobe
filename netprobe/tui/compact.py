@@ -180,6 +180,6 @@ def render_compact(snap: dict[str, Any], ui: Any, width: int, height: int) -> An
         *visible,
         *[Text("") for _ in range(pad_count)],
         Rule(style=THEME_BORDER),
-        Align.center(Text("Sandra Gabriela Puerto Torres", style=THEME_MUTED, no_wrap=True, overflow="ellipsis")),
+        Align.center(Text("© 2026 Sandra Puerto", style=THEME_MUTED, no_wrap=True, overflow="ellipsis")),
         Align.center(Text(footer_txt, style=THEME_MUTED, no_wrap=True, overflow="ellipsis")),
     )

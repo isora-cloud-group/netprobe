@@ -342,7 +342,7 @@ class NetprobeApp(App[None]):
             yield Static("", id="compact-header")
             yield VerticalScroll(id="compact-body")
             with Vertical(id="compact-footer"):
-                yield Static(AUTHOR, id="compact-author")
+                yield Static("© 2026 Sandra Puerto", id="compact-author")
                 with Horizontal(id="compact-btn-row"):
                     yield Button(
                         self._hotkey_label("[?]", tr(lang, "cmp_menu")),
@@ -401,7 +401,7 @@ class NetprobeApp(App[None]):
     def _footer_renderable(self, lang: str, width: int) -> Text:
         footer_line = Text(justify="center", no_wrap=True, overflow="ellipsis")
         if width >= 88:
-            footer_line.append(f"© 2026 {AUTHOR} · {ORGANIZATION} · {LICENSE_ID}", style=theme_color("muted"))
+            footer_line.append(f"© 2026 Sandra Puerto · {LICENSE_ID}", style=theme_color("muted"))
             footer_line.append("  |  ", style=theme_color("border"))
             footer_line.append("Website", style=f"{theme_color("accent")} link {_URL_WEB}")
             footer_line.append(" · ", style=theme_color("muted"))

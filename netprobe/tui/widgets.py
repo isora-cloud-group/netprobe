@@ -1003,7 +1003,7 @@ def render_shell(
 
     footer_line = Text(justify="center", no_wrap=True, overflow="ellipsis")
     if width >= 88:
-        footer_line.append("© 2026 Sandra Gabriela Puerto Torres · Isora Cloud Group · Apache-2.0", style=THEME_MUTED)
+        footer_line.append("© 2026 Sandra Puerto · Apache-2.0", style=THEME_MUTED)
         footer_line.append("  |  ", style=THEME_BORDER)
         footer_line.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
         footer_line.append(" · ", style=THEME_MUTED)

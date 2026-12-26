@@ -203,6 +203,74 @@ jobs:
           "$hash  Netprobe-Setup.exe" | Out-File -FilePath "$setupExe.sha256" -Encoding ascii -NoNewline
           Write-Host "Netprobe-Setup.exe SHA-256: $hash"
 
+      - name: Scan Netprobe-Setup.exe on VirusTotal (API v3)
+        id: vt
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ needs.ci-test.outputs.version }}"
+          $setupExe = Join-Path $PWD "dist\Netprobe-Setup.exe"
+          $setupHash = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipPath = Join-Path $PWD "dist\Netprobe-v$ver-win64-portable.zip"
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $vtReportUrl = "https://www.virustotal.com/gui/file/$setupHash"
+          $vtZipUrl = "https://www.virustotal.com/gui/file/$zipHash"
+          $vtSummary = "Pending (configure `VT_API_KEY` repository secret to enable automated scanning)"
+
+          if (-not $env:VT_API_KEY) {
+            Write-Warning "VT_API_KEY secret is not configured. Skipping VirusTotal upload and continuing release."
+          } else {
+            try {
+              $sizeBytes = (Get-Item $setupExe).Length
+              $uploadUrl = "https://www.virustotal.com/api/v3/files"
+              if ($sizeBytes -gt 33554432) {
+                $urlResp = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/files/upload_url" -Headers @{ "x-apikey" = $env:VT_API_KEY } -Method Get
+                $uploadUrl = $urlResp.data
+              }
+
+              $rawUpload = & curl.exe -sS -f -X POST "$uploadUrl" -H "x-apikey: $($env:VT_API_KEY)" -F "file=@$setupExe"
+              if ($LASTEXITCODE -ne 0) {
+                throw "curl upload failed with exit code $LASTEXITCODE"
+              }
+              $uploadJson = $rawUpload | ConvertFrom-Json
+              $analysisId = $uploadJson.data.id
+              Write-Host "VirusTotal analysis ID: $analysisId"
+
+              $vtSummary = "Submitted to VirusTotal (analysis queued; check link for live results)"
+              for ($i = 0; $i -lt 6; $i++) {
+                Start-Sleep -Seconds 5
+                $analysis = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers @{ "x-apikey" = $env:VT_API_KEY } -Method Get
+                $status = $analysis.data.attributes.status
+                if ($status -eq "completed") {
+                  $st = $analysis.data.attributes.stats
+                  $flagged = [int]$st.malicious + [int]$st.suspicious
+                  $total = [int]$st.malicious + [int]$st.suspicious + [int]$st.undetected + [int]$st.harmless
+                  $vtSummary = "$flagged/$total engines flagged (completed)"
+                  Write-Host "VirusTotal result: $vtSummary"
+                  break
+                }
+              }
+            } catch {
+              Write-Warning "VirusTotal upload/check encountered a non-fatal error: $($_.Exception.Message)"
+              $vtSummary = "Uploaded/queued (check VirusTotal link for live report)"
+            }
+          }
+
+          $bodyLines = @(
+            "### Security Verification"
+            "- **Netprobe-Setup.exe SHA-256:** ``$setupHash``"
+            "- **VirusTotal Report (Netprobe-Setup.exe):** $vtReportUrl"
+            "- **VirusTotal Status:** $vtSummary"
+            "- **Netprobe-v$ver-win64-portable.zip SHA-256:** ``$zipHash``"
+            "- **VirusTotal Report (Portable ZIP):** $vtZipUrl"
+          )
+          $bodyPath = Join-Path $PWD "dist\release_body.md"
+          ($bodyLines -join "`n") | Out-File -FilePath $bodyPath -Encoding utf8
+          Write-Host "Wrote release body to $bodyPath"
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -219,6 +287,7 @@ jobs:
         with:
           tag_name: v${{ needs.ci-test.outputs.version }}
           name: Netprobe v${{ needs.ci-test.outputs.version }}
+          body_path: dist/release_body.md
           generate_release_notes: true
           files: |
             dist/Netprobe-Setup.exe

@@ -3,7 +3,7 @@
 ; Licensed under the Apache License, Version 2.0
 
 #ifndef AppVersion
-  #define AppVersion "1.8.7"
+  #define AppVersion "1.8.8"
 #endif
 
 #ifndef StagingDir
@@ -15,7 +15,7 @@ AppId={{6F7D8B2A-9C3E-4A51-8E2D-1F4A9C7B5E30}
 AppName=Netprobe
 AppVersion={#AppVersion}
 AppVerName=Netprobe {#AppVersion}
-AppPublisher=Isora Cloud Group
+AppPublisher=Sandra Puerto
 AppPublisherURL=https://isora.com.co
 AppSupportURL=https://github.com/isora-cloud-group/netprobe
 AppUpdatesURL=https://github.com/isora-cloud-group/netprobe/releases
@@ -38,13 +38,13 @@ CloseApplications=yes
 UninstallDisplayName=Netprobe {#AppVersion}
 UninstallDisplayIcon={app}\netprobe.ico
 SetupIconFile=netprobe.ico
-VersionInfoCompany=Isora Cloud Group
+VersionInfoCompany=Sandra Puerto
 VersionInfoProductName=Netprobe
 VersionInfoCopyright=Copyright (C) 2026 Sandra Gabriela Puerto Torres
 
 [Messages]
-BeveledLabel=Isora Cloud Group
-SetupWindowTitle=Netprobe · Isora Cloud Group
+BeveledLabel=Sandra Puerto
+SetupWindowTitle=Netprobe · Sandra Puerto
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
