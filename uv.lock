@@ -55,7 +55,7 @@ wheels = [
 
 [[package]]
 name = "netprobe"
-version = "1.8.12"
+version = "1.8.13"
 source = { editable = "." }
 dependencies = [
     { name = "rich" },

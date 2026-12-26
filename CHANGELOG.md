@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.8.13] - 2026-12-26
+
+### Added
+- **Native Windows MSI Installer (`packaging/netprobe.wxs` → `Netprobe-Setup.msi`):** Built with **WiX Toolset** (`Scope="perUserOrMachine"`, `WixUI_Advanced`, `MajorUpgrade`) supporting dual-scope installation (**Current User** in `%LOCALAPPDATA%\Netprobe` without admin, or **All Users** in `C:\Program Files\Netprobe`), directory selection, custom TUI emblem icon (`packaging/netprobe.ico`), branded installer graphics (`packaging/banner.bmp`, `packaging/dialog.bmp`), full Apache-2.0 overview (`packaging/license.rtf`), Start Menu shortcut, scope-aware `PATH` registration (`HKCU`/`HKLM`), and strict preservation of `data/` across upgrades and uninstallation.
+- **Unmodified Official Python Embeddable Launcher (`packaging/netprobe.cmd`):** Resolves `APP_ROOT`, injects `APP_ROOT` and `site-packages/` (resolved from tracked `uv.lock`) via `PYTHONPATH` with an inline `runpy` bootstrap, and enforces `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8` without modifying `python3xx._pth` or any file in `runtime/`.
+- **Automated VirusTotal API v3 Gate & Main-Only Releases (`.github/workflows/release.yml`):** Auxiliary branches run `Despliegue en rama auxiliar` (`pytest -v`), while `main` runs `Despliegue en rama principal` to build `Netprobe-Setup.msi` + `Netprobe-v<ver>-win64-portable.zip`, scan both files via VirusTotal API v3 (`VT_API_KEY`, canceling deployment if any threat is detected), and publish the GitHub Release with SHA-256 checksums and `generate_release_notes: true`.
+
+### Changed
+- **Daemon & Data Dir Support for Embeddable / Program Files (`netprobe/core/daemon.py`, `netprobe/core/installer.py`):** Added `_build_python_module_cmd` / `_build_pythonpath_env` for `runtime\pythonw.exe` and `runtime\python.exe` without altering `._pth`, plus automatic `get_data_dir()` fallback to `%LOCALAPPDATA%\Netprobe\data` for All-Users `Program Files` installs.
+- **Authorship Standardization & Clickable Organization Link (`netprobe/models.py`, `netprobe/tui/`):** Added `ISORA_URL = "https://isora.com.co"`, converted `Isora Cloud Group` into a clickable link in `CreditsModal` and TUI footers, standardized visible UI/installer branding to `Sandra Puerto` (`Manufacturer="Sandra Puerto"`, `© 2026 Sandra Puerto`), and preserved `Sandra Gabriela Puerto Torres` in `LICENSE`, `CreditsModal`, and formal copyright headers.
+
+### Fixed
+- Stabilized CI timing assertions in `tests/test_textual_tui.py` for `HistoryModal` async loading, `ClientConnectModal` connection wait, and `DaemonClientMonitor` disconnect snapshot updates, and removed all legacy style-guide references across documentation.
+
 ## [1.7.0] - 2026-12-26
 
 ### Added

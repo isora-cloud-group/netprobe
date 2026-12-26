@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Background Daemon, Client/Server Mode, Audio/Visual Alerts & SecOps Audit (`v1.7.0`)
+### Modular Network Continuity Multimeter with Windows MSI & Embeddable Runtime, Background Daemon, Client/Server Mode & SecOps Audit (`v1.8.13`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -82,6 +82,7 @@ flowchart LR
 netprobe/
 ├── data/                  # Runtime data (config.json, .netprobe.key, daemon.json, netprobe.pid, logs/)
 ├── docs/                  # USER_MANUAL.md
+├── packaging/             # netprobe.wxs (WiX MSI), netprobe.cmd, netprobe.ico, license.rtf, banner.bmp, dialog.bmp
 ├── netprobe/
 │   ├── core/              # engine.py, probes.py, interfaces.py, logging_csv.py, remote.py, daemon.py, installer.py
 │   ├── tui/               # textual_app.py, modals.py, widgets.py, theme.py, netprobe.tcss, compact.py, app.py
@@ -89,9 +90,12 @@ netprobe/
 │   ├── audit.py           # AST/bytecode parity & decompilation
 │   ├── cli.py             # CLI entry point & flag dispatcher
 │   └── models.py          # Constants, dataclasses & ES/EN i18n
-├── pyproject.toml         # Source of truth for package metadata & dependencies (with uv.lock)
+├── pyproject.toml         # Source of truth for package metadata & dependencies
+├── uv.lock                # Locked dependency graph for reproducible Windows builds
 └── requirements.txt       # Synchronized via: uv export --no-hashes --no-dev -o requirements.txt
 ```
+
+- **Windows Native Installer (`.msi`) & Portable ZIP:** Download `Netprobe-Setup.msi` (WiX Toolset, Per-User `%LOCALAPPDATA%\Netprobe` or All-Users `C:\Program Files\Netprobe`, preserving `data/`) or `Netprobe-v1.8.x-win64-portable.zip`, powered by the **official unmodified PSF Python 3.13 Embeddable runtime** (`packaging/netprobe.cmd` injects `PYTHONPATH` without altering `python3xx._pth`).
 
 Recommended (auto-creates an isolated `.venv` and installs dependencies without touching global Python packages):
 

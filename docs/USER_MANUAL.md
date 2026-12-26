@@ -1,8 +1,9 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.7.0`)
+### Network Continuity Probe (`v1.8.13`)
 
 - **Component:** `netprobe` (CLI & Textual TUI Network Continuity Multimeter)
-- **Version:** `1.7.0`
+- **Version:** `1.8.13`
+- **Author:** Sandra Puerto (`Sandra Gabriela Puerto Torres`)
 - **License:** `Apache-2.0` (`© 2026 Sandra Gabriela Puerto Torres`)
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
 - **AI Engineering:** Google Antigravity AI
@@ -32,9 +33,10 @@
 
 ## 2. Step 1: Installation, Updates & Uninstallation
 
-`netprobe` supports **Portable Mode** (running from any folder with `./data/`) and **Installed Mode** in user space without administrator privileges:
+`netprobe` supports **Windows Native MSI (`Netprobe-Setup.msi`)**, **Portable Mode** (`Netprobe-v1.8.x-win64-portable.zip` with `./data/`), and **User-Space CLI Installation** without administrator privileges:
 
-- **Windows:** `%LOCALAPPDATA%\Netprobe` (launcher in `%LOCALAPPDATA%\Netprobe\bin\netprobe.cmd`, registered in `HKCU\Environment` `PATH`).
+- **Windows MSI (`Netprobe-Setup.msi`):** Built with WiX Toolset (`packaging/netprobe.wxs`) over the official unmodified Python 3.13 Embeddable runtime (`packaging/netprobe.cmd` uses `PYTHONPATH` without modifying `python3xx._pth`). Lets you choose **Current User** (`%LOCALAPPDATA%\Netprobe`, no admin) or **All Users** (`C:\Program Files\Netprobe`, storing runtime data safely in `%LOCALAPPDATA%\Netprobe\data`), registers `bin\` in `PATH`, and never deletes `data/`.
+- **Windows CLI User-Space:** `%LOCALAPPDATA%\Netprobe` (launcher in `%LOCALAPPDATA%\Netprobe\bin\netprobe.cmd`, registered in `HKCU\Environment` `PATH`).
 - **Linux / macOS:** `~/.local/share/netprobe` (launcher in `~/.local/bin/netprobe`).
 
 ```bash

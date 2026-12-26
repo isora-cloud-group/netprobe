@@ -3,7 +3,7 @@
 - **Repository:** `isora-cloud-group/netprobe`
 - **Security Operations:** `security@isora.com.co`
 - **General Contact:** `contact@isora.com.co`
-- **Revision:** `1.6.0`
+- **Revision:** `1.8.13`
 - **Status:** Active
 
 ---
@@ -12,7 +12,9 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `1.6.x` | :white_check_mark: |
+| `1.8.x` | :white_check_mark: |
+| `1.7.x` | :x: |
+| `1.6.x` | :x: |
 | `1.5.x` | :x: |
 | `1.4.x` | :x: |
 | `1.3.x` | :x: |
@@ -45,5 +47,6 @@ Voluntary, non-binding target response windows (no commercial SLA implied):
 ## 4. Operational Security Guidelines
 
 - `netprobe` runs completely unprivileged, uses `shell=False` on all subprocesses, avoids `eval`/`exec`, and emits zero telemetry.
-- Use `python -m netprobe --audit` (read-only, zero disk writes) or `--decompile <dir>` to verify AST/bytecode parity and SHA-256 checksums before deploying binaries in restricted environments.
-- Treat `logs/outages.csv` and `config.json` as internal operational artifacts; avoid committing environment-specific hostlists to public repositories.
+- Use `python -m netprobe --audit` (read-only, zero disk writes) or `--decompile <dir>` to verify AST/bytecode parity and SHA-256 checksums before deploying in restricted environments.
+- Official Windows releases (`Netprobe-Setup.msi` and `Netprobe-v1.8.x-win64-portable.zip`) use the unmodified PSF-signed Python Embeddable runtime and pass an automated VirusTotal API v3 zero-threat gate before publication.
+- Treat `data/logs/outages.csv`, `data/logs/connections_history.jsonl`, and `data/config.json` as internal operational artifacts; avoid committing environment-specific hostlists to public repositories.
