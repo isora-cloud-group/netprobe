@@ -216,6 +216,102 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
             else:
                 warnings.append(f"Field '{prof_key}' invalid ({val!r}); using profile default.")
 
+    raw_rem_cli = raw.get("remote_client")
+    if isinstance(raw_rem_cli, dict):
+        base = cfg["remote_client"]
+        if isinstance(raw_rem_cli.get("enabled"), bool):
+            base["enabled"] = raw_rem_cli["enabled"]
+        if isinstance(raw_rem_cli.get("host"), str):
+            base["host"] = raw_rem_cli["host"].strip()
+        port_v = raw_rem_cli.get("port")
+        if isinstance(port_v, int) and not isinstance(port_v, bool) and 1 <= port_v <= 65535:
+            base["port"] = port_v
+        if isinstance(raw_rem_cli.get("use_auth"), bool):
+            base["use_auth"] = raw_rem_cli["use_auth"]
+        if isinstance(raw_rem_cli.get("token_enc"), str):
+            base["token_enc"] = raw_rem_cli["token_enc"].strip()
+
+    seen_srv_ids: set[str] = set()
+    raw_servers = raw.get("remote_servers")
+    if isinstance(raw_servers, list):
+        for item in raw_servers:
+            if not isinstance(item, dict):
+                continue
+            shost = str(item.get("host", "")).strip()
+            sport = item.get("port")
+            if not shost or shost in ("0.0.0.0", "::") or not isinstance(sport, int) or isinstance(sport, bool) or not (1 <= sport <= 65535):
+                continue
+            sid = str(item.get("id") or f"{shost}:{sport}").strip()
+            if sid in seen_srv_ids:
+                continue
+            seen_srv_ids.add(sid)
+            cfg["remote_servers"].append({
+                "id": sid,
+                "name": str(item.get("name") or shost).strip() or shost,
+                "host": shost,
+                "port": sport,
+                "use_auth": bool(item.get("use_auth", True)),
+                "token_enc": str(item.get("token_enc", "")).strip(),
+                "enabled": bool(item.get("enabled", False)),
+            })
+
+    # Transparent migration from legacy single-server `remote_server` object
+    raw_legacy_srv = raw.get("remote_server")
+    if isinstance(raw_legacy_srv, dict) and not isinstance(raw_servers, list):
+        lhost = str(raw_legacy_srv.get("host", "")).strip()
+        lport = raw_legacy_srv.get("port")
+        lenabled = bool(raw_legacy_srv.get("enabled", False))
+        ltok = str(raw_legacy_srv.get("token_enc", "")).strip()
+        if (
+            lhost
+            and lhost not in ("0.0.0.0", "::")
+            and isinstance(lport, int)
+            and not isinstance(lport, bool)
+            and 1 <= lport <= 65535
+            and (lenabled or ltok or lhost != "127.0.0.1" or lport != 8787)
+        ):
+            lsid = f"{lhost}:{lport}"
+            if lsid not in seen_srv_ids:
+                cfg["remote_servers"].append({
+                    "id": lsid,
+                    "name": lhost,
+                    "host": lhost,
+                    "port": lport,
+                    "use_auth": bool(raw_legacy_srv.get("use_auth", True)),
+                    "token_enc": ltok,
+                    "enabled": lenabled,
+                })
+
+    exec_mode = raw.get("execution_mode")
+    if exec_mode in ("server", "client"):
+        cfg["execution_mode"] = exec_mode
+    elif any(bool(s.get("enabled")) for s in cfg["remote_servers"]):
+        cfg["execution_mode"] = "server"
+
+    raw_clients = raw.get("remote_clients")
+    if isinstance(raw_clients, list):
+        clean_clients: list[dict[str, Any]] = []
+        for item in raw_clients:
+            if not isinstance(item, dict):
+                continue
+            h = str(item.get("host", "")).strip()
+            p = item.get("port", 8787)
+            if h and isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535:
+                clean_clients.append({
+                    "host": h,
+                    "port": p,
+                    "use_auth": bool(item.get("use_auth", True)),
+                    "token_enc": str(item.get("token_enc", "")).strip(),
+                })
+        cfg["remote_clients"] = clean_clients
+    elif cfg["remote_client"].get("enabled") and cfg["remote_client"].get("host"):
+        cfg["remote_clients"] = [{
+            "host": cfg["remote_client"]["host"],
+            "port": cfg["remote_client"]["port"],
+            "use_auth": cfg["remote_client"]["use_auth"],
+            "token_enc": cfg["remote_client"]["token_enc"],
+        }]
+
     return cfg, warnings
 
 
@@ -272,14 +368,16 @@ class OutageLogger:
         for row in all_rows:
             if not row or row[0] == "timestamp":
                 continue
-            if len(row) >= 10:
-                migrated.append(row[:10])
+            if len(row) >= 12:
+                migrated.append(row[:12])
+            elif len(row) >= 10:
+                migrated.append(row[:3] + ["—", "—"] + row[3:10])
             elif len(row) >= 7:
-                migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", row[3] or "—", row[5], "", "", "", row[4], row[6]])
+                migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", "—", "—", row[3] or "—", row[5], "", "", "", row[4], row[6]])
             elif len(row) >= 6:
-                migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", "—", row[4], "", "", "", row[3], row[5]])
+                migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", "—", "—", "—", row[4], "", "", "", row[3], row[5]])
             elif len(row) >= 4:
-                migrated.append([row[0], "—", "SYSTEM", "—", row[2], "", "", "", row[1], row[3]])
+                migrated.append([row[0], "—", "SYSTEM", "—", "—", "—", row[2], "", "", "", row[1], row[3]])
         tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         try:
             with tmp_path.open("w", newline="", encoding="utf-8") as wfh:
@@ -303,6 +401,8 @@ class OutageLogger:
         protocol: str = "",
         host: str = "",
         port: str = "",
+        source_ip: str = "",
+        source_mac: str = "",
     ) -> None:
         self._rotate_if_needed()
         self._migrate_header_if_needed()
@@ -316,7 +416,12 @@ class OutageLogger:
             dur = f"{duration_s:.1f}" if isinstance(duration_s, (int, float)) else duration_s
             eff_mode = (mode or self._mode_fn() or "Directa").strip()
             eff_iface = (interface or "SYSTEM").strip()
-            writer.writerow([ts_iso, tz_label, eff_iface, eff_mode, target, protocol, host, port, event, dur])
+            eff_src_ip = (source_ip or "—").strip()
+            eff_src_mac = (source_mac or "—").strip()
+            writer.writerow([
+                ts_iso, tz_label, eff_iface, eff_src_ip, eff_src_mac,
+                eff_mode, target, protocol, host, port, event, dur,
+            ])
 
     def _open_outages(self) -> list[tuple[str, str]]:
         if not self.path.exists():
@@ -324,7 +429,9 @@ class OutageLogger:
         open_items: dict[tuple[str, str], tuple[str, str]] = {}
         with self.path.open("r", newline="", encoding="utf-8", errors="replace") as fh:
             for row in csv.reader(fh):
-                if len(row) >= 10:
+                if len(row) >= 12:
+                    iface, tgt, ev = row[2].strip(), row[6].strip(), row[10].strip()
+                elif len(row) >= 10:
                     iface, tgt, ev = row[2].strip(), row[4].strip(), row[8].strip()
                 elif len(row) >= 7:
                     iface, ev, tgt = row[2].strip(), row[4].strip(), row[5].strip()
@@ -441,9 +548,11 @@ class OutageLogger:
         protocol: str = "",
         host: str = "",
         port: str = "",
+        source_ip: str = "",
+        source_mac: str = "",
     ) -> str | None:
         """Append a single event row to outages.csv."""
-        return self.record_many([(event, target, duration_s, interface, mode, protocol, host, port)])
+        return self.record_many([(event, target, duration_s, interface, mode, protocol, host, port, source_ip, source_mac)])
 
     def record_many(
         self,
@@ -468,10 +577,15 @@ class OutageLogger:
                         protocol = item[5] if len(item) > 5 else ""
                         host = item[6] if len(item) > 6 else ""
                         port = item[7] if len(item) > 7 else ""
+                        src_ip = (item[8] if len(item) > 8 else "") or "—"
+                        src_mac = (item[9] if len(item) > 9 else "") or "—"
                         dur = f"{duration_s:.1f}" if isinstance(duration_s, (int, float)) else duration_s
                         eff_mode = (mode or self._mode_fn() or "Directa").strip()
                         eff_iface = (interface or "SYSTEM").strip()
-                        writer.writerow([ts_iso, tz_label, eff_iface, eff_mode, target, protocol, host, port, event, dur])
+                        writer.writerow([
+                            ts_iso, tz_label, eff_iface, src_ip, src_mac,
+                            eff_mode, target, protocol, host, port, event, dur,
+                        ])
                 self.write_error = None
             except OSError as exc:
                 self.write_error = f"Error writing {self.path.name}: {exc}"
@@ -511,11 +625,28 @@ class OutageLogger:
                         for row in csv.reader(fh):
                             if not row or row[0] == "timestamp":
                                 continue
-                            if len(row) >= 10:
+                            if len(row) >= 12:
                                 tail.append({
                                     "timestamp": row[0],
                                     "tz": row[1] or "—",
                                     "interface": row[2] or "—",
+                                    "source_ip": row[3] or "—",
+                                    "source_mac": row[4] or "—",
+                                    "mode": row[5] or "—",
+                                    "target": row[6] or "—",
+                                    "protocol": row[7] or "—",
+                                    "host": row[8] or "—",
+                                    "port": row[9] or "—",
+                                    "event": row[10],
+                                    "duration_s": row[11],
+                                })
+                            elif len(row) >= 10:
+                                tail.append({
+                                    "timestamp": row[0],
+                                    "tz": row[1] or "—",
+                                    "interface": row[2] or "—",
+                                    "source_ip": "—",
+                                    "source_mac": "—",
                                     "mode": row[3] or "—",
                                     "target": row[4] or "—",
                                     "protocol": row[5] or "—",
@@ -529,6 +660,8 @@ class OutageLogger:
                                     "timestamp": row[0],
                                     "tz": row[1] or "—",
                                     "interface": row[2] or "—",
+                                    "source_ip": "—",
+                                    "source_mac": "—",
                                     "mode": row[3] or "—",
                                     "target": row[5] or "—",
                                     "protocol": "—",
@@ -542,6 +675,8 @@ class OutageLogger:
                                     "timestamp": row[0],
                                     "tz": row[1] or "—",
                                     "interface": row[2] or "—",
+                                    "source_ip": "—",
+                                    "source_mac": "—",
                                     "mode": "—",
                                     "target": row[4] or "—",
                                     "protocol": "—",
@@ -555,6 +690,8 @@ class OutageLogger:
                                     "timestamp": row[0],
                                     "tz": "—",
                                     "interface": "SYSTEM",
+                                    "source_ip": "—",
+                                    "source_mac": "—",
                                     "mode": "—",
                                     "target": row[2] or "—",
                                     "protocol": "—",

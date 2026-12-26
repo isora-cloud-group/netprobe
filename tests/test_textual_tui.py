@@ -253,7 +253,7 @@ def test_textual_history_sort_live_reload_and_archive(tmp_path: Path) -> None:
             modal._sort_reverse = False
             modal._render_rows()
             await pilot.pause()
-            first_row_target = tbl.get_row_at(0)[4]
+            first_row_target = tbl.get_row_at(0)[modal._col_keys.index("target")]
             assert first_row_target == "Alpha"
 
             # Archive & clear via [C] + confirm
@@ -842,3 +842,618 @@ def test_textual_history_exceeds_500_records_and_updates_live(tmp_path: Path) ->
             assert "506 registros (últimos 500)" in str(modal.query_one("#history-title").content)
 
     asyncio.run(_run())
+
+
+def test_remote_token_encryption_bind_conflict_and_auth_endpoints(tmp_path: Path) -> None:
+    import json
+    import socket
+    import urllib.error
+    import urllib.request
+    from netprobe.core.remote import decrypt_token, encrypt_token, fetch_remote_status, validate_server_bind
+
+    key_p = tmp_path / ".netprobe.key"
+    secret = "my-super-secret-token-123"
+    enc = encrypt_token(secret, key_path=key_p)
+    assert enc.startswith("enc:v1:")
+    assert secret not in enc
+    assert decrypt_token(enc, key_path=key_p) == secret
+    assert decrypt_token(enc[:-4] + "AAAA", key_path=key_p) == ""
+
+    # Start server on a free port with auto-generated token
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp_s:
+        tmp_s.bind(("127.0.0.1", 0))
+        free_port = int(tmp_s.getsockname()[1])
+
+    srv_mon, _ = _make_monitor(tmp_path / "srv", config_overrides={"language": "es"})
+    srv_mon.run_cycle()
+    ok, msg, gen_tok = srv_mon.start_remote_server("127.0.0.1", free_port, True, "")
+    assert ok is True and gen_tok
+    assert srv_mon.remote_server is not None
+    port = srv_mon.remote_server.port
+
+    # Plaintext token must NOT exist in config.json
+    raw_cfg = (tmp_path / "srv" / "config.json").read_text(encoding="utf-8")
+    assert gen_tok not in raw_cfg
+    assert "enc:v1:" in raw_cfg
+
+    # Bind / network conflict detection on the active port
+    ok_bind, err_key, _ = validate_server_bind("127.0.0.1", port)
+    assert ok_bind is False
+    assert err_key in ("srv_err_bind_conflict", "srv_err_net_conflict")
+
+    # /api/v1/health returns 200 JSON
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/health", timeout=2.0) as resp:
+        health = json.loads(resp.read().decode("utf-8"))
+        assert health["status"] == "ok"
+        assert health["auth_required"] is True
+
+    # Invalid token -> 401; valid token -> 200 + deserialized snapshot
+    ok_bad, key_bad, _, _ = fetch_remote_status("127.0.0.1", port, use_auth=True, token="wrong-token")
+    assert ok_bad is False
+    assert key_bad == "cli_err_auth"
+
+    ok_good, _, _, snap = fetch_remote_status("127.0.0.1", port, use_auth=True, token=gen_tok)
+    assert ok_good is True and snap is not None
+    assert snap["internet_status"] == "UP"
+
+    srv_mon.stop_remote_server()
+
+
+def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> None:
+    import io
+    import socket
+    from rich.console import Console
+    from netprobe.tui.modals import ClientConnectModal
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp_s:
+        tmp_s.bind(("127.0.0.1", 0))
+        free_port = int(tmp_s.getsockname()[1])
+
+    srv_mon, _ = _make_monitor(tmp_path / "srv", config_overrides={"language": "es"})
+    srv_mon.run_cycle()
+    ok, _msg, gen_tok = srv_mon.start_remote_server("127.0.0.1", free_port, True, "")
+    assert ok and gen_tok and srv_mon.remote_server is not None
+    srv_port = srv_mon.remote_server.port
+
+    cli_mon, _ = _make_monitor(tmp_path / "cli", config_overrides={"language": "es"})
+    cli_mon.run_cycle()
+
+    async def _run() -> None:
+        app = NetprobeApp(cli_mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.click("#hk-k")
+            await pilot.pause()
+            assert isinstance(app.screen, ClientConnectModal)
+
+            # Verify ↑/↓ arrow navigation across ClientConnectModal fields
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-cli-host"
+            await pilot.press("down")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-cli-port"
+            await pilot.press("up")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-cli-host"
+
+            # Wrong token shows inline error and stays open
+            app.screen.query_one("#inp-cli-host").value = "127.0.0.1"
+            app.screen.query_one("#inp-cli-port").value = str(srv_port)
+            app.screen.query_one("#inp-cli-token").value = "bad-token"
+            await pilot.click("#btn-cli-conn")
+            await pilot.pause()
+            assert isinstance(app.screen, ClientConnectModal)
+            assert app.screen.query_one("#cli-error").display is True
+
+            # Valid token: sequential Enter advances token -> btn-cli-conn, then Enter on btn-cli-conn connects
+            tok_inp = app.screen.query_one("#inp-cli-token")
+            tok_inp.value = gen_tok
+            tok_inp.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-cli-conn"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert not isinstance(app.screen, ClientConnectModal), f"err={app.screen.query_one('#cli-error').content!r} port={srv_port}"
+            assert app._view_remote is True
+
+            buf = io.StringIO()
+            Console(file=buf, width=124, force_terminal=False).print(app._build_diag_bar())
+            assert f"REMOTO · 127.0.0.1:{srv_port}" in buf.getvalue()
+
+            # [R] opens ViewPickerModal to choose between Local and Remote servers
+            from netprobe.tui.modals import ViewPickerModal
+            await pilot.press("r")
+            await pilot.pause()
+            assert isinstance(app.screen, ViewPickerModal)
+            await pilot.press("home")
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app._view_remote is False
+            buf_loc = io.StringIO()
+            Console(file=buf_loc, width=124, force_terminal=False).print(app._build_diag_bar())
+            assert "[LOCAL]" in buf_loc.getvalue()
+
+            await pilot.press("r")
+            await pilot.pause()
+            assert isinstance(app.screen, ViewPickerModal)
+            await pilot.press("end")
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app._view_remote is True
+
+    try:
+        asyncio.run(_run())
+    finally:
+        srv_mon.stop_remote_server()
+
+
+def test_textual_mode_label_dynamic_k_and_connections_history_clear(tmp_path: Path) -> None:
+    import socket
+    from netprobe.core.remote import fetch_remote_status
+    from netprobe.tui.modals import (
+        ClearConnectionsConfirmModal,
+        ConnectedClientsModal,
+        ConnectionsHistoryModal,
+        GeneratedTokenModal,
+        RunModeModal,
+        ServerConfigModal,
+        ServerManagerModal,
+    )
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp_s:
+        tmp_s.bind(("127.0.0.1", 0))
+        free_port = int(tmp_s.getsockname()[1])
+
+    mon, _ = _make_monitor(tmp_path, config_overrides={"language": "es"})
+    mon.run_cycle()
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        copied: list[str] = []
+        app.copy_to_clipboard = lambda text: copied.append(text)  # type: ignore[method-assign]
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            # [S] displays "Modo de ejecución" in ES and [K] displays "Conectar" in Client mode
+            assert "Modo de ejecución" in str(app.query_one("#hk-s").render())
+            assert "Conectar" in str(app.query_one("#hk-k").render())
+
+            # [S] opens clean RunModeModal selector -> switch to Server Mode -> [R] "Servidores activos" opens ServerManagerModal
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(app.screen, RunModeModal)
+            await pilot.click("#btn-mode-server")
+            await pilot.pause()
+            assert "Servidores activos" in str(app.query_one("#hk-r").render())
+            assert "Conectados" in str(app.query_one("#hk-k").render())
+
+            await pilot.press("r")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerManagerModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-srv-back"
+            await pilot.click("#btn-srv-add")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerConfigModal)
+            assert "[Enter]" not in str(app.screen.query_one("#btn-srv-start").label)
+            srv_tbl = app.screen.query_one("#srv-iface-table")
+            srv_tbl.move_cursor(row=max(0, srv_tbl.row_count - 1))
+            await pilot.press("down")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-srv-port"
+            # Enter on Port advances to Auth -> Enter on Auth advances to Token -> Enter on Token advances to Start button
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "chk-srv-auth"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-srv-token"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-srv-start"
+            # ←/→ navigate horizontally across footer .modal-btn buttons
+            await pilot.press("right")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-srv-cancel"
+            await pilot.press("left")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-srv-start"
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerManagerModal)
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # GeneratedTokenModal is strictly read-only and pressing 'c' copies exact token without mutating it
+            tok_sample = "AbCdEf123456_PZRw"
+            app.push_screen(GeneratedTokenModal("es", tok_sample))
+            await pilot.pause()
+            assert isinstance(app.screen, GeneratedTokenModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-close"
+            await pilot.press("c")
+            await pilot.pause()
+            assert copied == [tok_sample]
+            assert str(app.screen.query_one("#lbl-gen-token").content) == tok_sample
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # Start server -> [K] switches dynamically to "Conectados" and [R] is "Servidores activos" in Server Mode
+            ok, _msg, gen_tok = mon.start_remote_server("127.0.0.1", free_port, True, "")
+            assert ok and gen_tok
+            app._update_labels_for_lang("es")
+            await pilot.pause()
+            assert "Conectados" in str(app.query_one("#hk-k").render())
+            assert app.query_one("#hk-r").disabled is False
+            assert app.query_one("#hk-r").display is True
+            assert "Servidores activos" in str(app.query_one("#hk-r").render())
+
+            # Trigger 401 and valid 200 client hits
+            fetch_remote_status("127.0.0.1", free_port, use_auth=True, token="bad")
+            fetch_remote_status("127.0.0.1", free_port, use_auth=True, token=gen_tok)
+
+            # [K] in Server mode opens ConnectedClientsModal (with Servidor + MAC columns) -> [J] opens ConnectionsHistoryModal
+            await pilot.click("#hk-k")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectedClientsModal)
+            clients_tbl = app.screen.query_one("#clients-table")
+            col_labels = [str(col.label) for col in clients_tbl.columns.values()]
+            assert any("Servidor" in lbl for lbl in col_labels)
+            assert any("MAC" in lbl for lbl in col_labels)
+            await pilot.click("#btn-conn-hist")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectionsHistoryModal)
+            hist_modal = app.screen
+            assert "tz" not in hist_modal._col_keys
+            assert hist_modal.query_one("#conn-hist-table").row_count >= 3
+
+            # [C] opens ClearConnectionsConfirmModal with safe default focus on Cancel (#btn-no)
+            await pilot.click("#btn-conn-clear")
+            await pilot.pause()
+            assert isinstance(app.screen, ClearConnectionsConfirmModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-no"
+
+            # Confirm direct clear (no backup files created)
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectionsHistoryModal)
+            assert "0 registros" in str(app.screen.query_one("#conn-hist-title").content)
+            assert not list(mon.conn_logger.path.parent.glob("connections_history_*"))
+
+    try:
+        asyncio.run(_run())
+    finally:
+        mon.stop_remote_server()
+
+
+def test_multi_server_instances_migration_and_conflicts(tmp_path: Path) -> None:
+    import json
+    import socket
+    from netprobe.core.logging_csv import load_config
+    from netprobe.core.remote import encrypt_token, fetch_remote_status
+
+    # 1. Transparent migration from legacy single-server config
+    key_path = tmp_path / ".netprobe.key"
+    enc_tok = encrypt_token("legacy-secret-tok", key_path=key_path)
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps({
+            "remote_server": {
+                "enabled": True,
+                "host": "127.0.0.1",
+                "port": 18787,
+                "use_auth": True,
+                "token_enc": enc_tok,
+            }
+        }),
+        encoding="utf-8",
+    )
+    loaded, _warnings = load_config(cfg_path)
+    assert len(loaded["remote_servers"]) == 1
+    assert loaded["remote_servers"][0]["id"] == "127.0.0.1:18787"
+    assert loaded["remote_servers"][0]["token_enc"] == enc_tok
+    assert loaded["remote_servers"][0]["enabled"] is True
+
+    # 2. Two simultaneous independent server instances with isolated tokens
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s1:
+        s1.bind(("127.0.0.1", 0))
+        p1 = int(s1.getsockname()[1])
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s2:
+        s2.bind(("127.0.0.1", 0))
+        p2 = int(s2.getsockname()[1])
+
+    mon, _ = _make_monitor(tmp_path / "multi", config_overrides={"language": "es"})
+    try:
+        ok1, _m1, tok1 = mon.add_and_start_remote_server("127.0.0.1", p1, True, "", name="Loopback A")
+        ok2, _m2, tok2 = mon.add_and_start_remote_server("127.0.0.1", p2, True, "", name="Loopback B")
+        assert ok1 and tok1 and ok2 and tok2 and tok1 != tok2
+        assert len(mon.remote_manager.running_servers()) == 2
+
+        # Token isolation: tok1 works only on p1, tok2 works only on p2
+        r1_ok, _, _, _ = fetch_remote_status("127.0.0.1", p1, use_auth=True, token=tok1)
+        r1_bad, ek1, _, _ = fetch_remote_status("127.0.0.1", p1, use_auth=True, token=tok2)
+        r2_ok, _, _, _ = fetch_remote_status("127.0.0.1", p2, use_auth=True, token=tok2)
+        r2_bad, ek2, _, _ = fetch_remote_status("127.0.0.1", p2, use_auth=True, token=tok1)
+        assert r1_ok is True and r1_bad is False and ek1 == "cli_err_auth"
+        assert r2_ok is True and r2_bad is False and ek2 == "cli_err_auth"
+
+        # 3. Validation checks: 0.0.0.0 rejected, internal conflict rejected, external OS bind conflict rejected
+        ok_wild, msg_wild, _ = mon.add_and_start_remote_server("0.0.0.0", p1 + 10, False)
+        assert ok_wild is False and "comodín" in msg_wild
+        ok_dup, msg_dup, _ = mon.add_and_start_remote_server("127.0.0.1", p1, False)
+        assert ok_dup is False and f"127.0.0.1:{p1}" in msg_dup
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ext_sock:
+            ext_sock.bind(("127.0.0.1", 0))
+            ext_sock.listen(1)
+            ext_port = int(ext_sock.getsockname()[1])
+            ok_os, _msg_os, _ = mon.add_and_start_remote_server("127.0.0.1", ext_port, False)
+            assert ok_os is False
+
+        # 4. Connected clients & ConnectionLogger include server ip:port; stop/start/remove one without affecting the other
+        clients = mon.remote_manager.get_all_connected_clients()
+        assert {c["server"] for c in clients} == {f"127.0.0.1:{p1}", f"127.0.0.1:{p2}"}
+        entries = mon.conn_logger.read_entries(limit=50)
+        assert any(f"127.0.0.1:{p1}" in e.get("detail", "") for e in entries)
+        assert any(f"127.0.0.1:{p2}" in e.get("detail", "") for e in entries)
+
+        mon.stop_remote_server_by_id(f"127.0.0.1:{p1}")
+        assert [s.server_id for s in mon.remote_manager.running_servers()] == [f"127.0.0.1:{p2}"]
+        ok_re, _ = mon.start_remote_server_by_id(f"127.0.0.1:{p1}")
+        assert ok_re is True
+        assert len(mon.remote_manager.running_servers()) == 2
+        mon.remove_remote_server_by_id(f"127.0.0.1:{p1}")
+        assert [s["id"] for s in mon.list_remote_servers()] == [f"127.0.0.1:{p2}"]
+    finally:
+        mon.remote_manager.stop_all()
+
+
+def test_outage_source_ip_mac_traceability_and_server_edit_columns(tmp_path: Path) -> None:
+    import csv
+    import socket
+    from netprobe.core.remote import fetch_remote_status
+    from netprobe.models import CSV_HEADERS, NetworkInterface
+    from netprobe.tui.modals import HistoryModal, ServerConfigModal, ServerManagerModal
+
+    # 1. CSV records source_ip and source_mac (and migrates 10-col -> 12-col cleanly)
+    iface = NetworkInterface(name="Ethernet 2", ipv4="192.168.10.50", mac="AA:BB:CC:DD:EE:FF")
+    mon, _ = _make_monitor(
+        tmp_path / "trace",
+        config_overrides={"language": "es", "interfaces": ["Ethernet 2"]},
+        discover_fn=lambda: [iface],
+    )
+    mon.run_cycle()
+    with mon.logger.path.open("r", newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == CSV_HEADERS
+    assert "source_ip" in CSV_HEADERS and "source_mac" in CSV_HEADERS
+    probe_rows = [r for r in rows[1:] if r[2] == "Ethernet 2"]
+    assert probe_rows and probe_rows[0][3] == "192.168.10.50" and probe_rows[0][4] == "AA:BB:CC:DD:EE:FF"
+
+    # 2. Edit active server preserving token when left empty, and separated 6 columns in ServerManagerModal
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s1:
+        s1.bind(("127.0.0.1", 0))
+        p1 = int(s1.getsockname()[1])
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s2:
+        s2.bind(("127.0.0.1", 0))
+        p2 = int(s2.getsockname()[1])
+
+    ok, _msg, orig_tok = mon.add_and_start_remote_server("127.0.0.1", p1, True, "", name="Loopback")
+    assert ok and orig_tok
+    ok_edit, _msg_e, gen_e = mon.edit_remote_server_by_id(f"127.0.0.1:{p1}", "127.0.0.1", p2, True, "", name="Loopback")
+    assert ok_edit is True and gen_e == ""
+    ok_fetch, _, _, _ = fetch_remote_status("127.0.0.1", p2, use_auth=True, token=orig_tok)
+    assert ok_fetch is True
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.press("h")
+            await pilot.pause()
+            assert isinstance(app.screen, HistoryModal)
+            hist_cols = [str(c.label) for c in app.screen.query_one("#history-table").columns.values()]
+            assert any("IP origen" in lbl for lbl in hist_cols)
+            await pilot.press("escape")
+            await pilot.pause()
+
+            await pilot.press("r")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerManagerModal)
+            mgr_cols = [str(c.label) for c in app.screen.query_one("#srv-mgr-table").columns.values()]
+            assert len(mgr_cols) == 6
+            assert [c.strip() for c in mgr_cols[:5]] == ["Interfaz", "IP", "MAC", "Puerto", "Auth"]
+
+            # Pressing Enter on the table row opens Edit (ServerConfigModal) instead of toggling/stopping
+            app.screen.query_one("#srv-mgr-table").focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerConfigModal)
+            assert app.screen.query_one("#inp-srv-port").value == str(p2)
+            assert "conservar" in app.screen.query_one("#inp-srv-token").placeholder
+            assert len(mon.remote_manager.running_servers()) == 1
+            await pilot.press("escape")
+            await pilot.pause()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        mon.remote_manager.stop_all()
+
+
+def test_connected_clients_drilldown_and_filtered_clear(tmp_path: Path) -> None:
+    import socket
+    from netprobe.core.remote import fetch_remote_status
+    from netprobe.tui.modals import (
+        ClearConnectionsConfirmModal,
+        ConnectedClientsModal,
+        ConnectionsHistoryModal,
+    )
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s1:
+        s1.bind(("127.0.0.1", 0))
+        p1 = int(s1.getsockname()[1])
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s2:
+        s2.bind(("127.0.0.1", 0))
+        p2 = int(s2.getsockname()[1])
+
+    mon, _ = _make_monitor(tmp_path / "drill", config_overrides={"language": "es"})
+    ok1, _, tok1 = mon.add_and_start_remote_server("127.0.0.1", p1, True, "", name="Loopback 1")
+    ok2, _, tok2 = mon.add_and_start_remote_server("127.0.0.1", p2, True, "", name="Loopback 2")
+    assert ok1 and ok2 and tok1 and tok2
+
+    fetch_remote_status("127.0.0.1", p1, use_auth=True, token=tok1)
+    fetch_remote_status("127.0.0.1", p2, use_auth=True, token=tok2)
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.click("#hk-k")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectedClientsModal)
+            cols = [str(c.label).strip() for c in app.screen.query_one("#clients-table").columns.values()]
+            assert cols[:4] == ["Servidor (IP:Puerto)", "Cliente (IP)", "MAC Cliente", "Peticiones HTTP"]
+
+            # Pressing Enter on the first row drills down into filtered Connection History
+            tbl = app.screen.query_one("#clients-table")
+            tbl.focus()
+            await pilot.pause()
+            selected_srv = app.screen._row_servers[0]
+            other_srv = f"127.0.0.1:{p1}" if selected_srv != f"127.0.0.1:{p1}" else f"127.0.0.1:{p2}"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectionsHistoryModal)
+            assert app.screen.server_filter == selected_srv
+            assert selected_srv in str(app.screen.query_one("#conn-hist-title").content)
+            hist_cols = [str(c.label).strip() for c in app.screen.query_one("#conn-hist-table").columns.values()]
+            assert "Servidor" in hist_cols and "Cliente / Origen" in hist_cols
+
+            # [C] Clear in filtered view removes only selected_srv records, preserving other_srv
+            await pilot.press("c")
+            await pilot.pause()
+            assert isinstance(app.screen, ClearConnectionsConfirmModal)
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectionsHistoryModal)
+            assert mon.conn_logger.count_entries(server_filter=selected_srv) == 0
+            assert mon.conn_logger.count_entries(server_filter=other_srv) >= 2
+
+    try:
+        asyncio.run(_run())
+    finally:
+        mon.remote_manager.stop_all()
+
+
+def test_loading_modal_non_stacking_and_reconnect_cancel(tmp_path: Path) -> None:
+    from textual.widgets import LoadingIndicator
+    from netprobe.tui.modals import LoadingModal
+    from netprobe.tui.textual_app import RemoteSnapshotUpdated
+
+    mon, _ = _make_monitor(tmp_path / "load", config_overrides={"language": "es"})
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+
+            # Non-stacking: repeated show_loading updates the existing modal message
+            m1 = app.show_loading("Cargando 1...")
+            await pilot.pause()
+            assert isinstance(app.screen, LoadingModal)
+            assert app.screen.query_one("#loading-spinner", LoadingIndicator) is not None
+            assert str(app.screen.query_one("#loading-message").content) == "Cargando 1..."
+
+            m2 = app.show_loading("Cargando 2...")
+            await pilot.pause()
+            assert m2 is m1
+            assert str(app.screen.query_one("#loading-message").content) == "Cargando 2..."
+
+            app.hide_loading()
+            await pilot.pause()
+            assert not isinstance(app.screen, LoadingModal)
+
+            # Active remote connection interrupted -> shows cancellable reconnecting modal; Esc returns to Local view
+            r_key = ("127.0.0.1", 19999)
+            app._active_remote_key = r_key
+            app.post_message(RemoteSnapshotUpdated({r_key: (False, None)}))
+            await pilot.pause()
+            assert isinstance(app.screen, LoadingModal)
+            assert "Reconectando" in str(app.screen.query_one("#loading-message").content)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, LoadingModal)
+            assert app._view_remote is False
+
+    asyncio.run(_run())
+
+
+def test_run_mode_switch_preserves_servers_with_safe_confirm(tmp_path: Path) -> None:
+    import socket
+    from netprobe.tui.modals import LoadingModal, RunModeModal, ServerManagerModal, StopServersConfirmModal
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s1:
+        s1.bind(("127.0.0.1", 0))
+        p1 = int(s1.getsockname()[1])
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s2:
+        s2.bind(("127.0.0.1", 0))
+        p2 = int(s2.getsockname()[1])
+
+    mon, _ = _make_monitor(tmp_path / "runmode", config_overrides={"language": "es"})
+    ok1, _, _ = mon.add_and_start_remote_server("127.0.0.1", p1, True, "", name="Loopback 1")
+    ok2, _, _ = mon.add_and_start_remote_server("127.0.0.1", p2, True, "", name="Loopback 2")
+    assert ok1 and ok2
+    saved_tokens = [s["token_enc"] for s in mon.config["remote_servers"]]
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            assert app._is_server_mode() is True
+
+            # Switching Server -> Client with 2 active servers shows safe confirmation focused on No
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(app.screen, RunModeModal)
+            await pilot.click("#btn-mode-client")
+            await pilot.pause()
+            assert isinstance(app.screen, StopServersConfirmModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-no"
+            assert "Actualmente hay 2 interfaz(ces) en modo servidor" in str(app.screen.query_one(".modal-body-text").content)
+
+            # Pressing Enter on No cancels and keeps both servers running
+            await pilot.press("enter")
+            await pilot.pause()
+            assert len(mon.remote_manager.running_servers()) == 2
+            assert app._is_server_mode() is True
+
+            # Confirming stops all servers cleanly while preserving saved configs & encrypted tokens
+            await pilot.press("s")
+            await pilot.pause()
+            await pilot.click("#btn-mode-client")
+            await pilot.pause()
+            assert isinstance(app.screen, StopServersConfirmModal)
+            await pilot.click("#btn-yes")
+            for _ in range(30):
+                await pilot.pause(0.05)
+                if not isinstance(app.screen, LoadingModal):
+                    break
+            assert len(mon.remote_manager.running_servers()) == 0
+            assert app._is_server_mode() is False
+            assert len(mon.config["remote_servers"]) == 2
+            assert [s["token_enc"] for s in mon.config["remote_servers"]] == saved_tokens
+
+            # Switching back to Server Mode restores [R] Servidores activos with both saved servers intact
+            await pilot.press("s")
+            await pilot.pause()
+            await pilot.click("#btn-mode-server")
+            await pilot.pause()
+            assert app._is_server_mode() is True
+            await pilot.press("r")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerManagerModal)
+            assert app.screen.query_one("#srv-mgr-table").row_count == 2
+
+    try:
+        asyncio.run(_run())
+    finally:
+        mon.remote_manager.stop_all()

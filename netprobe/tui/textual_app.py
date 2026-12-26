@@ -19,6 +19,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from netprobe.core.engine import ContinuityMonitor
+from netprobe.core.remote import fetch_remote_status
 from netprobe.models import (
     AUTHOR,
     LANGUAGE_LABELS,
@@ -31,15 +32,25 @@ from netprobe.models import (
     tr_resp,
 )
 from netprobe.tui.modals import (
+    ClientConnectModal,
+    ConnectedClientsModal,
     CreditsModal,
     DnsFormModal,
     EditPickerModal,
+    GeneratedTokenModal,
     HistoryModal,
     HostFormModal,
     InterfacesModal,
+    LoadingModal,
+    ModalNavMixin,
     QuickMenuModal,
     RemoveHostModal,
     ResetConfirmModal,
+    RunModeModal,
+    ServerConfigModal,
+    ServerManagerModal,
+    StopServersConfirmModal,
+    ViewPickerModal,
     VpnConfirmModal,
     handle_modal_home_end,
 )
@@ -68,20 +79,23 @@ _HOTKEY_DEFS: tuple[tuple[str, str, str, str], ...] = (
     ("b", "[B]", "hk_b", "tip_b"),
     ("i", "[I]", "hk_i", "tip_i"),
     ("p", "[P]", "hk_p", "tip_p"),
+    ("s", "[S]", "hk_s", "tip_s"),
     ("e", "[E]", "hk_e", "tip_e"),
     ("m", "[M]", "hk_m", "tip_m"),
     ("l", "[L]", "hk_l", "tip_l"),
     ("h", "[H]", "hk_h", "tip_h"),
+    ("k", "[K]", "hk_k", "tip_k"),
     ("d", "[D]", "hk_d", "tip_d"),
     ("v", "[V]", "hk_v", "tip_v"),
     ("c", "[C]", "hk_c", "tip_c"),
     ("q", "[Q]", "hk_q", "tip_q"),
+    ("r", "[R]", "hk_r_local", "tip_r"),
 )
 
-_TOOLTIP_BADGE_ACTIONS = frozenset({"a", "e", "d", "b", "m", "v", "p", "i"})
+_TOOLTIP_BADGE_ACTIONS = frozenset({"a", "e", "d", "b", "m", "v", "p", "i", "s", "k", "r"})
 
 
-class HelpModal(ModalScreen[None]):
+class HelpModal(ModalNavMixin[None]):
     """Keyboard-accessible quick help modal listing all bottom-bar options and tooltips."""
 
     BINDINGS = [
@@ -145,6 +159,14 @@ class SnapshotUpdated(Message):
         self.snapshot = snapshot
 
 
+class RemoteSnapshotUpdated(Message):
+    """Message posted from the background thread when polling configured remote servers."""
+
+    def __init__(self, results: dict[tuple[str, int], tuple[bool, dict[str, Any] | None]]) -> None:
+        super().__init__()
+        self.results = results
+
+
 class NetprobeApp(App[None]):
     """Corporate Textual TUI preserving Netprobe's visual design with full mouse support."""
 
@@ -162,10 +184,21 @@ class NetprobeApp(App[None]):
         self._stop_event = threading.Event()
         self._mon_thread: threading.Thread | None = None
         self._snap: dict[str, Any] = monitor.get_snapshot()
+        self._remote_snaps: dict[tuple[str, int], tuple[bool, dict[str, Any] | None]] = {}
+        self._active_remote_key: tuple[str, int] | None = None
+        self._remote_warned: bool = False
+        self._loading_modal: LoadingModal | None = None
         self._was_outage: bool = False
         self._recovery_banner_until: float = 0.0
         self._iface_cards: list[Static] = []
         self._events_card: Static | None = None
+
+    @property
+    def _view_remote(self) -> bool:
+        return self._active_remote_key is not None
+
+    def _is_server_mode(self) -> bool:
+        return self.monitor.get_execution_mode() == "server"
 
     @staticmethod
     def _hotkey_label(key_tag: str, desc: str, show_help_badge: bool = False) -> Text:
@@ -221,13 +254,23 @@ class NetprobeApp(App[None]):
             with Vertical(id="bottom-dock"):
                 yield Static("", id="status-toast-row")
                 with Grid(id="hotkeys-grid"):
+                    in_srv_mode = self._is_server_mode()
                     for act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
+                        if act == "k":
+                            eff_key_name = "hk_k_server" if in_srv_mode else "hk_k"
+                            eff_tip_key = "tip_k_server" if in_srv_mode else "tip_k"
+                        elif act == "r":
+                            eff_key_name = "hk_r_server" if in_srv_mode else "hk_r_local"
+                            eff_tip_key = "tip_r_server" if in_srv_mode else "tip_r"
+                        else:
+                            eff_key_name = key_name
+                            eff_tip_key = tip_key
                         btn = Button(
-                            self._hotkey_label(key_tag, tr(lang, key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS)),
+                            self._hotkey_label(key_tag, tr(lang, eff_key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS)),
                             id=f"hk-{act}",
                             classes="hotkey-btn",
                         )
-                        btn.tooltip = tr(lang, tip_key)
+                        btn.tooltip = tr(lang, eff_tip_key)
                         yield btn
                 yield Static(self._footer_renderable(lang, self.size.width), id="footer-bar")
 
@@ -262,6 +305,7 @@ class NetprobeApp(App[None]):
 
     def on_mount(self) -> None:
         self._apply_responsive_classes(self.size.width)
+        self._update_labels_for_lang(self.monitor.language)
         self._refresh_ui()
         if self._auto_start_worker:
             self.monitor.audio.start()
@@ -273,6 +317,7 @@ class NetprobeApp(App[None]):
         self._stop_event.set()
         if self._mon_thread is not None and self._mon_thread.is_alive():
             self._mon_thread.join(timeout=2.0)
+        self.monitor.remote_manager.stop_all()
         if self._auto_start_worker:
             self.monitor.audio.stop()
             self.monitor.logger.record("PROGRAM_STOP", "SYSTEM", "")
@@ -286,12 +331,97 @@ class NetprobeApp(App[None]):
                 self.post_message(SnapshotUpdated(snap))
             except Exception:
                 pass
+            srv_active = bool(self.monitor.remote_server and self.monitor.remote_server.running)
+            if not srv_active:
+                clients = self.monitor.list_remote_clients()
+                if clients:
+                    results: dict[tuple[str, int], tuple[bool, dict[str, Any] | None]] = {}
+                    for cli_host, cli_port, cli_auth, cli_tok in clients:
+                        ok, _ek, _det, r_snap = fetch_remote_status(
+                            cli_host, cli_port, use_auth=cli_auth, token=cli_tok, timeout=1.5
+                        )
+                        results[(cli_host, cli_port)] = (ok, r_snap)
+                    try:
+                        self.post_message(RemoteSnapshotUpdated(results))
+                    except Exception:
+                        pass
             wait_s = max(0.05, float(self.monitor.config["interval_s"]) - (time.monotonic() - start))
             self._stop_event.wait(wait_s)
 
     def on_snapshot_updated(self, message: SnapshotUpdated) -> None:
         self._snap = message.snapshot
+        if not self._view_remote:
+            self._refresh_ui()
+
+    def on_remote_snapshot_updated(self, message: RemoteSnapshotUpdated) -> None:
+        lang = self.monitor.language
+        for key, (ok, r_snap) in message.results.items():
+            prev = self._remote_snaps.get(key)
+            kept_snap = r_snap if (ok and r_snap is not None) else (prev[1] if prev else None)
+            self._remote_snaps[key] = (ok, kept_snap)
+        if self._active_remote_key is not None:
+            r_host, r_port = self._active_remote_key
+            cur_ok, _ = self._remote_snaps.get(self._active_remote_key, (False, None))
+            if cur_ok:
+                self._remote_warned = False
+                self.hide_loading()
+            elif not self._remote_warned:
+                self._remote_warned = True
+                self.show_loading(
+                    tr(lang, "loading_reconnecting", host=r_host, port=r_port),
+                    cancellable=True,
+                    on_cancel=self._cancel_remote_reconnect,
+                )
+            self._refresh_ui()
+
+    def show_loading(
+        self,
+        message: str = "",
+        *,
+        cancellable: bool = False,
+        on_cancel: Any = None,
+    ) -> LoadingModal:
+        """Display a single centered LoadingModal without stacking duplicates."""
+        if self._loading_modal is not None and self._loading_modal.is_mounted:
+            self._loading_modal.set_message(message or tr(self.monitor.language, "loading_generic"))
+            return self._loading_modal
+        modal = LoadingModal(
+            self.monitor.language,
+            message,
+            cancellable=cancellable,
+            on_cancel=on_cancel,
+        )
+        self._loading_modal = modal
+        self.push_screen(modal)
+        return modal
+
+    def hide_loading(self) -> None:
+        """Close the active LoadingModal if mounted."""
+        modal = self._loading_modal
+        self._loading_modal = None
+        if modal is not None and modal.is_mounted:
+            try:
+                modal.dismiss(True)
+            except Exception:
+                pass
+
+    def _cancel_remote_reconnect(self) -> None:
+        self._active_remote_key = None
+        self._remote_warned = False
+        self._loading_modal = None
+        lang = self.monitor.language
+        self._update_labels_for_lang(lang)
         self._refresh_ui()
+        self._set_toast(tr(lang, "cli_view_local"), severity="information")
+
+    def _active_snap(self) -> dict[str, Any]:
+        if self._active_remote_key is not None:
+            _ok, r_snap = self._remote_snaps.get(self._active_remote_key, (False, None))
+            if r_snap is not None:
+                snap = dict(r_snap)
+                snap["language"] = self.monitor.language
+                return snap
+        return self._snap
 
     def _tick_ui(self) -> None:
         if self._recovery_banner_until and time.monotonic() >= self._recovery_banner_until:
@@ -335,6 +465,7 @@ class NetprobeApp(App[None]):
         self.set_class(is_compact, "compact-mode")
         grid = self.query_one("#hotkeys-grid", Grid)
         grid.set_class(not is_compact and width < 95, "cols-2")
+        grid.set_class(not is_compact and 95 <= width < 115, "cols-4")
 
     def on_resize(self, event: events.Resize) -> None:
         self._apply_responsive_classes(event.size.width)
@@ -345,7 +476,7 @@ class NetprobeApp(App[None]):
     def _down_custom_sites(self) -> list[TargetState]:
         seen: set[tuple[str, str, int, str]] = set()
         down: list[TargetState] = []
-        for ic in self._snap.get("interfaces", []):
+        for ic in self._active_snap().get("interfaces", []):
             for s in ic.get("custom_sites", []):
                 if s.status == "DOWN" and not (ic.get("internet_status") == "DOWN" and s.mute_when_internet_down):
                     key = (s.name, s.host, s.port, s.method)
@@ -355,7 +486,7 @@ class NetprobeApp(App[None]):
         return down
 
     def _has_active_outage(self) -> bool:
-        snap = self._snap
+        snap = self._active_snap()
         return bool(
             snap.get("internet_status") == "DOWN"
             or snap.get("dns_alert")
@@ -365,25 +496,26 @@ class NetprobeApp(App[None]):
     def _update_header_banner(self) -> None:
         header = self.query_one("#shell-header", Container)
         alert_lbl = self.query_one("#header-alert-text", Static)
-        lang = self._snap.get("language", "en")
+        snap = self._active_snap()
+        lang = snap.get("language", "en")
         base_down = bool(
-            self._snap.get("internet_status") == "DOWN"
-            or self._snap.get("dns_alert")
-            or self._snap.get("flash") == "DOWN"
+            snap.get("internet_status") == "DOWN"
+            or snap.get("dns_alert")
+            or snap.get("flash") == "DOWN"
         )
         down_services = self._down_custom_sites()
         has_outage = base_down or bool(down_services)
         if has_outage:
             self._recovery_banner_until = 0.0
-        elif self._was_outage and self._snap.get("visual_mode"):
+        elif self._was_outage and snap.get("visual_mode"):
             self._recovery_banner_until = time.monotonic() + 3.5
         self._was_outage = has_outage
 
         header.remove_class("alert-down", "alert-service-down", "alert-recovery")
-        if self._snap.get("visual_mode") and base_down:
+        if snap.get("visual_mode") and base_down:
             alert_lbl.update(tr(lang, "alert_banner_down"))
             header.add_class("alert-down")
-        elif self._snap.get("visual_mode") and down_services:
+        elif snap.get("visual_mode") and down_services:
             if len(down_services) == 1:
                 svc = down_services[0]
                 dest = svc.host if svc.method in ("icmp", "dns") else f"{svc.host}:{svc.port}"
@@ -392,19 +524,36 @@ class NetprobeApp(App[None]):
                 msg = tr(lang, "alert_banner_service_many", count=len(down_services))
             alert_lbl.update(msg)
             header.add_class("alert-service-down")
-        elif self._snap.get("visual_mode") and (
+        elif snap.get("visual_mode") and (
             (self._recovery_banner_until and time.monotonic() < self._recovery_banner_until)
-            or self._snap.get("flash") == "RECOVERY"
+            or snap.get("flash") == "RECOVERY"
         ):
             alert_lbl.update(tr(lang, "alert_banner_recovery"))
             header.add_class("alert-recovery")
 
     def _update_labels_for_lang(self, lang: str) -> None:
         self.query_one("#header-titles", Static).update(self._header_titles_renderable(lang))
+        in_srv_mode = self._is_server_mode()
         for act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
             btn = self.query_one(f"#hk-{act}", Button)
-            btn.label = self._hotkey_label(key_tag, tr(lang, key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS))
-            btn.tooltip = tr(lang, tip_key)
+            if act == "r":
+                if in_srv_mode:
+                    eff_key_name = "hk_r_server"
+                    eff_tip_key = "tip_r_server"
+                else:
+                    eff_key_name = "hk_r_remote" if self._view_remote else "hk_r_local"
+                    eff_tip_key = tip_key
+            elif act == "k":
+                eff_key_name = "hk_k_server" if in_srv_mode else "hk_k"
+                eff_tip_key = "tip_k_server" if in_srv_mode else "tip_k"
+            else:
+                eff_key_name = key_name
+                eff_tip_key = tip_key
+            btn.label = self._hotkey_label(key_tag, tr(lang, eff_key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS))
+            btn.tooltip = tr(lang, eff_tip_key)
+            if act == "r":
+                btn.disabled = False
+                btn.display = True
         self.query_one("#cmp-menu", Button).label = self._hotkey_label("[?]", tr(lang, "cmp_menu"))
         self.query_one("#cmp-vpn", Button).label = self._hotkey_label("[P]", "VPN")
         self.query_one("#cmp-quit", Button).label = self._hotkey_label("[Q]", tr(lang, "hk_q"))
@@ -429,7 +578,7 @@ class NetprobeApp(App[None]):
         self.query_one("#status-toast-row", Static).update(row)
 
     def _build_diag_bar(self) -> Group:
-        snap = self._snap
+        snap = self._active_snap()
         lang = snap.get("language", "en")
         compact = self.size.width < 110
         iface_snaps = snap.get("interfaces") or []
@@ -442,6 +591,18 @@ class NetprobeApp(App[None]):
 
         line1_left = Text(no_wrap=True, overflow="ellipsis")
         line1_left.append(tr(lang, "panel_header_title"), style=f"bold {THEME_ACCENT}")
+        if self._active_remote_key is not None:
+            r_host, r_port = self._active_remote_key
+            r_ok, _ = self._remote_snaps.get(self._active_remote_key, (False, None))
+            badge_key = "remote_badge" if r_ok else "remote_disconnected_badge"
+            badge_style = f"bold {THEME_ACCENT}" if r_ok else f"bold {THEME_WARN}"
+            line1_left.append("  [", style=THEME_BORDER)
+            line1_left.append(tr(lang, badge_key, host=r_host, port=r_port), style=badge_style)
+            line1_left.append("]", style=THEME_BORDER)
+        elif not self.monitor.remote_manager.has_running() and self.monitor.list_remote_clients():
+            line1_left.append("  [", style=THEME_BORDER)
+            line1_left.append(tr(lang, "view_badge_local"), style=THEME_MUTED)
+            line1_left.append("]", style=THEME_BORDER)
         line1_left.append("  ·  ", style=THEME_BORDER)
 
         if is_multi:
@@ -474,10 +635,18 @@ class NetprobeApp(App[None]):
             else:
                 line1_left.append(f"● {tr(lang, 'banner_ok')}", style=f"bold {THEME_OK}")
 
-        vpn_badge = Text(
+        vpn_badge = Text(no_wrap=True)
+        if not self._view_remote and self.monitor.remote_manager.has_running():
+            running_srvs = self.monitor.remote_manager.running_servers()
+            if len(running_srvs) == 1:
+                srv = running_srvs[0]
+                vpn_badge.append(tr(lang, "server_badge", host=srv.host, port=srv.port), style=f"bold {THEME_OK}")
+            else:
+                vpn_badge.append(tr(lang, "server_badge_multi", count=len(running_srvs)), style=f"bold {THEME_OK}")
+            vpn_badge.append("  |  ", style=THEME_BORDER)
+        vpn_badge.append(
             "VPN: ON" if vpn_mode else "VPN: OFF",
             style=f"bold {THEME_ACCENT}" if vpn_mode else THEME_MUTED,
-            no_wrap=True,
         )
 
         header_top = Table.grid(expand=True)
@@ -592,7 +761,7 @@ class NetprobeApp(App[None]):
         return out
 
     def _build_iface_renderable(self, isnp: dict[str, Any]) -> Group:
-        snap = self._snap
+        snap = self._active_snap()
         lang = snap.get("language", "en")
         profile = snap.get("profile")
         term_w = self.size.width
@@ -720,7 +889,7 @@ class NetprobeApp(App[None]):
         )
 
     def _build_events_renderable(self) -> Group:
-        snap = self._snap
+        snap = self._active_snap()
         lang = snap.get("language", "en")
         title = tr(lang, "panel_events_title")
         events_list = snap.get("recent_events", [])
@@ -744,7 +913,8 @@ class NetprobeApp(App[None]):
     def _refresh_dashboard(self) -> None:
         self.query_one("#diag-bar", Static).update(self._build_diag_bar())
         scroll = self.query_one("#dashboard-scroll", VerticalScroll)
-        if_list = self._snap.get("interfaces") or []
+        active_snap = self._active_snap()
+        if_list = active_snap.get("interfaces") or []
         if self._events_card is None:
             self._events_card = Static(self._build_events_renderable(), id="events-card")
             scroll.mount(self._events_card)
@@ -760,14 +930,14 @@ class NetprobeApp(App[None]):
                 card = Static(self._build_iface_renderable(isnp), id=f"iface-card-{idx}", classes="iface-card")
                 self._iface_cards.append(card)
                 scroll.mount(card, before=self._events_card)
-            card.set_class(isnp["internet_status"] == "DOWN" and not self._snap.get("vpn_redirected"), "card-down")
+            card.set_class(isnp["internet_status"] == "DOWN" and not active_snap.get("vpn_redirected"), "card-down")
             card.set_class(bool(isnp.get("dns_alert")), "card-warn")
 
         for idx in range(len(if_list), len(self._iface_cards)):
             self._iface_cards[idx].display = False
 
     def _refresh_compact(self) -> None:
-        snap = self._snap
+        snap = self._active_snap()
         lang = snap.get("language", "en")
         profile = snap.get("profile")
         vpn_mode = bool(snap.get("vpn_mode", False))
@@ -943,6 +1113,150 @@ class NetprobeApp(App[None]):
                     self._refresh_ui()
                     self._set_toast(msg, severity="information")
             self.push_screen(ResetConfirmModal(lang), _after_reset)
+        elif action == "s":
+            cur_mode = "server" if self._is_server_mode() else "client"
+
+            def _after_run_mode(choice: str | None) -> None:
+                if not choice:
+                    return
+                if choice == "server":
+                    self.monitor.set_execution_mode("server")
+                    self._active_remote_key = None
+                    self._remote_warned = False
+                    self._update_labels_for_lang(self.monitor.language)
+                    self._refresh_ui()
+                    self._set_toast(tr(self.monitor.language, "run_mode_switched_server"), severity="information")
+                    return
+                # Switching to Client Mode
+                running_cnt = len(self.monitor.remote_manager.running_servers())
+                if running_cnt == 0:
+                    self.monitor.set_execution_mode("client")
+                    self._update_labels_for_lang(self.monitor.language)
+                    self._refresh_ui()
+                    self._set_toast(tr(self.monitor.language, "run_mode_switched_client"), severity="information")
+                    return
+
+                def _after_stop_confirm(confirmed: bool | None) -> None:
+                    if not confirmed:
+                        return
+                    self.show_loading(tr(self.monitor.language, "loading_stopping_servers"))
+
+                    def _do_stop() -> None:
+                        self.monitor.stop_remote_server()
+                        self.monitor.set_execution_mode("client")
+
+                    def _on_stopped() -> None:
+                        self.hide_loading()
+                        self._snap = self.monitor.get_snapshot()
+                        self._update_labels_for_lang(self.monitor.language)
+                        self._refresh_ui()
+                        self._set_toast(tr(self.monitor.language, "run_mode_switched_client"), severity="warning")
+
+                    self.run_worker(lambda: (_do_stop(), self.call_from_thread(_on_stopped)), thread=True)
+
+                self.push_screen(StopServersConfirmModal(self.monitor.language, running_cnt), _after_stop_confirm)
+
+            self.push_screen(RunModeModal(lang, current_mode=cur_mode), _after_run_mode)
+        elif action == "k":
+            if self._is_server_mode():
+                self.push_screen(ConnectedClientsModal(self.monitor))
+                return
+            def _after_cli(res: tuple[str, str, dict[str, Any] | None] | None) -> None:
+                if not res:
+                    return
+                kind, msg, r_snap = res
+                if kind == "connected" and r_snap is not None:
+                    clients = self.monitor.list_remote_clients()
+                    if clients:
+                        key = (clients[-1][0], clients[-1][1])
+                        self._remote_snaps[key] = (True, r_snap)
+                        self._active_remote_key = key
+                    self._remote_warned = False
+                elif kind == "disconnected":
+                    if self._active_remote_key is not None:
+                        self._remote_snaps.pop(self._active_remote_key, None)
+                    self._active_remote_key = None
+                self._update_labels_for_lang(self.monitor.language)
+                self._refresh_ui()
+                self._set_toast(msg, severity="information" if kind == "connected" else "warning")
+            self.push_screen(ClientConnectModal(self.monitor), _after_cli)
+        elif action == "r":
+            if self._is_server_mode():
+                def _on_srv_mgr_changed(msg: str, severity: str = "information") -> None:
+                    if self.monitor.remote_manager.has_running():
+                        self._active_remote_key = None
+                    self._snap = self.monitor.get_snapshot()
+                    self._update_labels_for_lang(self.monitor.language)
+                    self._refresh_ui()
+                    if msg:
+                        self._set_toast(msg, severity=severity)
+                self.push_screen(ServerManagerModal(self.monitor, on_changed=_on_srv_mgr_changed))
+                return
+            clients = self.monitor.list_remote_clients()
+            if not clients:
+                self._trigger_action("k")
+                return
+            def _after_view(choice: tuple[str, Any] | None) -> None:
+                if not choice:
+                    return
+                act, payload = choice
+                if act == "add":
+                    def _after_add_srv(res: tuple[str, str, dict[str, Any] | None] | None) -> None:
+                        if res and res[0] == "connected" and res[2] is not None:
+                            cur_clients = self.monitor.list_remote_clients()
+                            if cur_clients:
+                                key = (cur_clients[-1][0], cur_clients[-1][1])
+                                self._remote_snaps[key] = (True, res[2])
+                                self._active_remote_key = key
+                            self._remote_warned = False
+                            self._update_labels_for_lang(self.monitor.language)
+                            self._refresh_ui()
+                            self._set_toast(res[1], severity="information")
+                    self.push_screen(ClientConnectModal(self.monitor, prefill_last=False), _after_add_srv)
+                    return
+                if act == "remove" and isinstance(payload, tuple):
+                    msg = self.monitor.disconnect_remote_client(payload[0], payload[1])
+                    self._remote_snaps.pop(payload, None)
+                    if self._active_remote_key == payload:
+                        self._active_remote_key = None
+                    self._update_labels_for_lang(self.monitor.language)
+                    self._refresh_ui()
+                    self._set_toast(msg, severity="warning")
+                    return
+                if act == "select":
+                    if payload is None:
+                        self._active_remote_key = None
+                        self._remote_warned = False
+                        self._update_labels_for_lang(lang)
+                        self._refresh_ui()
+                        self._set_toast(tr(lang, "cli_view_local"), severity="information")
+                        return
+                    r_host, r_port = payload
+                    self.show_loading(tr(lang, "loading_connecting", host=r_host, port=r_port))
+                    cli_match = next(
+                        ((ua, tok) for h, p, ua, tok in self.monitor.list_remote_clients() if (h, p) == payload),
+                        (False, ""),
+                    )
+
+                    def _do_switch() -> tuple[bool, dict[str, Any] | None]:
+                        ok_f, _ek, _det, r_snap = fetch_remote_status(
+                            r_host, r_port, use_auth=cli_match[0], token=cli_match[1], timeout=1.5
+                        )
+                        return ok_f, r_snap
+
+                    def _on_switched(res_sw: tuple[bool, dict[str, Any] | None]) -> None:
+                        self.hide_loading()
+                        ok_f, r_snap = res_sw
+                        if ok_f and r_snap is not None:
+                            self._remote_snaps[payload] = (True, r_snap)
+                        self._active_remote_key = payload
+                        self._remote_warned = False
+                        self._update_labels_for_lang(self.monitor.language)
+                        self._refresh_ui()
+                        self._set_toast(tr(self.monitor.language, "cli_view_remote", host=r_host, port=r_port), severity="information")
+
+                    self.run_worker(lambda: self.call_from_thread(_on_switched, _do_switch()), thread=True)
+            self.push_screen(ViewPickerModal(self.monitor, self._remote_snaps, self._active_remote_key), _after_view)
         elif action == "f1":
             self.push_screen(HelpModal(lang))
         elif action == "?":
@@ -975,7 +1289,7 @@ class NetprobeApp(App[None]):
         elif key == "f1":
             event.stop()
             self._trigger_action("f1")
-        elif key in ("a", "e", "d", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q"):
+        elif key in ("a", "e", "d", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r"):
             event.stop()
             self._trigger_action(key)
         elif key in ("up", "down", "pageup", "pagedown", "home", "end"):

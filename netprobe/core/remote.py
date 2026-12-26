@@ -1,0 +1,738 @@
+"""Remote HTTP/JSON status server, client poller, and encrypted token storage (zero rich/textual imports)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+
+from netprobe.models import VERSION, TargetState, validate_host, validate_port
+
+
+_ENC_PREFIX = "enc:v1:"
+_PBKDF2_ITERS = 100_000
+CONNECTIONS_LOG_FILENAME = "connections_history.jsonl"
+_RE_MAC = re.compile(r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
+
+
+def lookup_arp_mac(ip: str) -> str:
+    """Best-effort local ARP lookup for LAN client MAC address (no shell=True); returns '—' if unavailable."""
+    clean_ip = ip.strip()
+    if not clean_ip or clean_ip in ("127.0.0.1", "::1", "localhost"):
+        return "—"
+    try:
+        cmd = ["arp", "-a", clean_ip] if os.name == "nt" else ["arp", "-n", clean_ip]
+        raw = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=0.6)
+        out = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+        m = _RE_MAC.search(out) if out else None
+        if m:
+            return m.group(0).replace("-", ":").upper()
+    except (OSError, subprocess.SubprocessError, UnicodeError, TypeError):
+        pass
+    return "—"
+
+
+class ConnectionLogger:
+    """Thread-safe JSONL logger for Client/Server connection and authentication events."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+
+    def record(
+        self,
+        event: str,
+        host: str,
+        detail: str = "",
+        hostname: str = "",
+        mac: str = "",
+    ) -> None:
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "event": event,
+            "host": host or "—",
+            "hostname": hostname,
+            "mac": mac,
+            "detail": detail,
+        }
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with self._lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _matches_server(raw: dict[str, Any], server_filter: str) -> bool:
+        if not server_filter:
+            return True
+        if str(raw.get("host", "")).strip() == server_filter:
+            return True
+        detail = str(raw.get("detail", ""))
+        return f"srv {server_filter}" in detail
+
+    def count_entries(self, server_filter: str | None = None) -> int:
+        with self._lock:
+            if not self.path.is_file():
+                return 0
+            try:
+                with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+                    if not server_filter:
+                        return sum(1 for ln in fh if ln.strip())
+                    cnt = 0
+                    for ln in fh:
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        try:
+                            raw = json.loads(s)
+                            if isinstance(raw, dict) and self._matches_server(raw, server_filter):
+                                cnt += 1
+                        except json.JSONDecodeError:
+                            continue
+                    return cnt
+            except OSError:
+                return 0
+
+    def read_entries(self, limit: int = 500, server_filter: str | None = None) -> list[dict[str, str]]:
+        tail: deque[dict[str, str]] = deque(maxlen=max(1, limit))
+        with self._lock:
+            if not self.path.is_file():
+                return []
+            try:
+                with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+                    for ln in fh:
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        try:
+                            raw = json.loads(s)
+                            if isinstance(raw, dict):
+                                if server_filter and not self._matches_server(raw, server_filter):
+                                    continue
+                                tail.append({
+                                    "timestamp": str(raw.get("timestamp", "")),
+                                    "event": str(raw.get("event", "")),
+                                    "host": str(raw.get("host", "—")),
+                                    "hostname": str(raw.get("hostname", "")),
+                                    "mac": str(raw.get("mac", "")),
+                                    "detail": str(raw.get("detail", "")),
+                                })
+                        except json.JSONDecodeError:
+                            continue
+            except OSError:
+                return []
+        rows = list(tail)
+        rows.reverse()
+        return rows
+
+    def clear_direct(self) -> None:
+        """Truncate the connection history file directly without creating backups."""
+        with self._lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text("", encoding="utf-8")
+            except OSError:
+                pass
+
+    def clear_filtered(self, server_filter: str) -> None:
+        """Remove only entries belonging to server_filter, preserving all other records."""
+        if not server_filter:
+            self.clear_direct()
+            return
+        with self._lock:
+            if not self.path.is_file():
+                return
+            kept: list[str] = []
+            try:
+                with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+                    for ln in fh:
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        try:
+                            raw = json.loads(s)
+                            if isinstance(raw, dict) and self._matches_server(raw, server_filter):
+                                continue
+                        except json.JSONDecodeError:
+                            pass
+                        kept.append(s + "\n")
+                tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+                tmp.write_text("".join(kept), encoding="utf-8")
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+
+def _default_key_path() -> Path:
+    return Path.home() / ".netprobe.key"
+
+
+def _get_or_create_master_key(key_path: Path | None = None) -> bytes:
+    """Return a per-user 32-byte master key, creating it with restrictive permissions if needed."""
+    p = key_path or _default_key_path()
+    if p.exists():
+        try:
+            raw = base64.urlsafe_b64decode(p.read_text(encoding="utf-8").strip().encode("ascii"))
+            if len(raw) == 32:
+                return raw
+        except (OSError, ValueError):
+            pass
+    key = secrets.token_bytes(32)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(base64.urlsafe_b64encode(key).decode("ascii"), encoding="utf-8")
+    os.replace(tmp, p)
+    if os.name != "nt":
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+    return key
+
+
+def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    blocks: list[bytes] = []
+    counter = 0
+    while sum(len(b) for b in blocks) < length:
+        blocks.append(hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest())
+        counter += 1
+    return b"".join(blocks)[:length]
+
+
+def encrypt_token(plaintext: str, key_path: Path | None = None) -> str:
+    """Encrypt a Bearer token at rest using PBKDF2-SHA256 + random nonce + HMAC-SHA256."""
+    if not plaintext:
+        return ""
+    master = _get_or_create_master_key(key_path)
+    nonce = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", master, nonce, _PBKDF2_ITERS, dklen=64)
+    enc_key, mac_key = derived[:32], derived[32:]
+    pt_bytes = plaintext.encode("utf-8")
+    stream = _keystream(enc_key, nonce, len(pt_bytes))
+    ct = bytes(a ^ b for a, b in zip(pt_bytes, stream))
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    return (
+        f"{_ENC_PREFIX}"
+        f"{base64.urlsafe_b64encode(nonce).decode('ascii')}:"
+        f"{base64.urlsafe_b64encode(ct).decode('ascii')}:"
+        f"{base64.urlsafe_b64encode(tag).decode('ascii')}"
+    )
+
+
+def decrypt_token(stored: str, key_path: Path | None = None) -> str:
+    """Decrypt an enc:v1 token after verifying its HMAC-SHA256 tag."""
+    if not stored or not stored.startswith(_ENC_PREFIX):
+        return ""
+    parts = stored[len(_ENC_PREFIX):].split(":")
+    if len(parts) != 3:
+        return ""
+    try:
+        nonce = base64.urlsafe_b64decode(parts[0].encode("ascii"))
+        ct = base64.urlsafe_b64decode(parts[1].encode("ascii"))
+        tag = base64.urlsafe_b64decode(parts[2].encode("ascii"))
+    except ValueError:
+        return ""
+    master = _get_or_create_master_key(key_path)
+    derived = hashlib.pbkdf2_hmac("sha256", master, nonce, _PBKDF2_ITERS, dklen=64)
+    enc_key, mac_key = derived[:32], derived[32:]
+    expected = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected):
+        return ""
+    stream = _keystream(enc_key, nonce, len(ct))
+    pt = bytes(a ^ b for a, b in zip(ct, stream))
+    try:
+        return pt.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+def generate_bearer_token() -> str:
+    """Generate a cryptographically random URL-safe Bearer token."""
+    return secrets.token_urlsafe(32)
+
+
+def _target_to_dict(obj: TargetState | None) -> dict[str, Any] | None:
+    if obj is None:
+        return None
+    return {
+        "name": obj.name,
+        "host": obj.host,
+        "port": obj.port,
+        "method": obj.method,
+        "group": obj.group,
+        "mute_when_internet_down": obj.mute_when_internet_down,
+        "status": obj.status,
+        "latency_ms": obj.latency_ms,
+        "outage_count": obj.outage_count,
+        "last_check": obj.last_check,
+        "detail": obj.detail,
+        "last_raw": obj.last_raw,
+    }
+
+
+def _target_from_dict(raw: dict[str, Any] | None) -> TargetState | None:
+    if not isinstance(raw, dict):
+        return None
+    obj = TargetState(
+        name=str(raw.get("name", "")),
+        host=str(raw.get("host", "")),
+        port=int(raw.get("port", 443)),
+        method=str(raw.get("method", "tcp")),
+        group=str(raw.get("group", "reference")),
+        mute_when_internet_down=bool(raw.get("mute_when_internet_down", True)),
+    )
+    obj.status = str(raw.get("status", "STARTING"))
+    lat = raw.get("latency_ms")
+    obj.latency_ms = float(lat) if isinstance(lat, (int, float)) else None
+    obj.outage_count = int(raw.get("outage_count", 0))
+    obj.last_check = str(raw.get("last_check", "--:--:--"))
+    obj.detail = str(raw.get("detail", ""))
+    obj.last_raw = str(raw.get("last_raw", ""))
+    return obj
+
+
+def snapshot_to_json_dict(
+    snap: dict[str, Any],
+    server_host: str = "",
+    server_port: int = 0,
+) -> dict[str, Any]:
+    """Serialize a ContinuityMonitor snapshot into a JSON-safe payload."""
+    ifaces_out: list[dict[str, Any]] = []
+    for isnp in snap.get("interfaces", []):
+        ifaces_out.append({
+            "name": isnp.get("name", ""),
+            "ipv4": isnp.get("ipv4", ""),
+            "gateway_ip": isnp.get("gateway_ip", ""),
+            "connected": bool(isnp.get("connected", True)),
+            "alert_enabled": bool(isnp.get("alert_enabled", True)),
+            "internet_status": isnp.get("internet_status", "UP"),
+            "dns_alert": bool(isnp.get("dns_alert", False)),
+            "internet_outages": int(isnp.get("internet_outages", 0)),
+            "availability": float(isnp.get("availability", 100.0)),
+            "last_reconnect": isnp.get("last_reconnect", ""),
+            "latency_history": list(isnp.get("latency_history", [])),
+            "references": [_target_to_dict(r) for r in isnp.get("references", [])],
+            "custom_sites": [_target_to_dict(s) for s in isnp.get("custom_sites", [])],
+            "dns": _target_to_dict(isnp.get("dns")),
+            "gateway": _target_to_dict(isnp.get("gateway")),
+        })
+    return {
+        "version": VERSION,
+        "hostname": socket.gethostname(),
+        "server_host": server_host,
+        "server_port": server_port,
+        "interfaces": ifaces_out,
+        "internet_status": snap.get("internet_status", "UP"),
+        "dns_alert": bool(snap.get("dns_alert", False)),
+        "references": [_target_to_dict(r) for r in snap.get("references", [])],
+        "custom_sites": [_target_to_dict(s) for s in snap.get("custom_sites", [])],
+        "dns": _target_to_dict(snap.get("dns")),
+        "gateway": _target_to_dict(snap.get("gateway")),
+        "last_reconnect": snap.get("last_reconnect", ""),
+        "internet_outages": int(snap.get("internet_outages", 0)),
+        "availability": float(snap.get("availability", 100.0)),
+        "uptime_s": float(snap.get("uptime_s", 0.0)),
+        "alarm_mode": snap.get("alarm_mode", "continuity"),
+        "audio_enabled": bool(snap.get("audio_enabled", True)),
+        "visual_mode": bool(snap.get("visual_mode", False)),
+        "vpn_mode": bool(snap.get("vpn_mode", False)),
+        "temp_default_active": bool(snap.get("temp_default_active", False)),
+        "vpn_redirected": bool(snap.get("vpn_redirected", False)),
+        "profile": dict(snap.get("profile") or {}),
+        "language": snap.get("language", "en"),
+        "flash": snap.get("flash"),
+        "warnings": list(snap.get("warnings", [])),
+        "latency_history": list(snap.get("latency_history", [])),
+        "recent_events": [list(ev) for ev in snap.get("recent_events", [])],
+    }
+
+
+def snapshot_from_json_dict(data: dict[str, Any]) -> dict[str, Any]:
+    """Deserialize a JSON status payload back into a TUI-compatible snapshot."""
+    ifaces: list[dict[str, Any]] = []
+    for raw_if in data.get("interfaces", []):
+        ifaces.append({
+            "name": str(raw_if.get("name", "")),
+            "ipv4": str(raw_if.get("ipv4", "")),
+            "gateway_ip": str(raw_if.get("gateway_ip", "")),
+            "connected": bool(raw_if.get("connected", True)),
+            "alert_enabled": bool(raw_if.get("alert_enabled", True)),
+            "internet_status": str(raw_if.get("internet_status", "UP")),
+            "dns_alert": bool(raw_if.get("dns_alert", False)),
+            "internet_outages": int(raw_if.get("internet_outages", 0)),
+            "availability": float(raw_if.get("availability", 100.0)),
+            "last_reconnect": str(raw_if.get("last_reconnect", "")),
+            "latency_history": list(raw_if.get("latency_history", [])),
+            "references": [t for r in raw_if.get("references", []) if (t := _target_from_dict(r)) is not None],
+            "custom_sites": [t for s in raw_if.get("custom_sites", []) if (t := _target_from_dict(s)) is not None],
+            "dns": _target_from_dict(raw_if.get("dns")),
+            "gateway": _target_from_dict(raw_if.get("gateway")),
+        })
+    if not ifaces:
+        ifaces = [{
+            "name": "default", "ipv4": "", "gateway_ip": "", "connected": True,
+            "alert_enabled": True, "internet_status": str(data.get("internet_status", "UP")),
+            "dns_alert": bool(data.get("dns_alert", False)),
+            "internet_outages": int(data.get("internet_outages", 0)),
+            "availability": float(data.get("availability", 100.0)),
+            "last_reconnect": str(data.get("last_reconnect", "")),
+            "latency_history": list(data.get("latency_history", [])),
+            "references": [t for r in data.get("references", []) if (t := _target_from_dict(r)) is not None],
+            "custom_sites": [t for s in data.get("custom_sites", []) if (t := _target_from_dict(s)) is not None],
+            "dns": _target_from_dict(data.get("dns")),
+            "gateway": _target_from_dict(data.get("gateway")),
+        }]
+    primary = ifaces[0]
+    return {
+        "interfaces": ifaces,
+        "internet_status": str(data.get("internet_status", "UP")),
+        "dns_alert": bool(data.get("dns_alert", False)),
+        "references": primary["references"],
+        "custom_sites": primary["custom_sites"],
+        "dns": primary["dns"],
+        "gateway": primary["gateway"],
+        "last_reconnect": str(data.get("last_reconnect", "")),
+        "internet_outages": int(data.get("internet_outages", 0)),
+        "availability": float(data.get("availability", 100.0)),
+        "uptime_s": float(data.get("uptime_s", 0.0)),
+        "alarm_mode": str(data.get("alarm_mode", "continuity")),
+        "audio_enabled": bool(data.get("audio_enabled", True)),
+        "visual_mode": bool(data.get("visual_mode", False)),
+        "vpn_mode": bool(data.get("vpn_mode", False)),
+        "temp_default_active": bool(data.get("temp_default_active", False)),
+        "vpn_redirected": bool(data.get("vpn_redirected", False)),
+        "profile": dict(data.get("profile") or {}),
+        "language": str(data.get("language", "en")),
+        "flash": data.get("flash"),
+        "warnings": list(data.get("warnings", [])),
+        "latency_history": list(data.get("latency_history", [])),
+        "recent_events": [tuple(ev) for ev in data.get("recent_events", []) if len(ev) >= 3],
+        "remote_version": str(data.get("version", "")),
+        "remote_hostname": str(data.get("hostname", "")),
+    }
+
+
+def validate_server_bind(
+    ip: str,
+    port: int,
+    existing_ids: set[str] | None = None,
+) -> tuple[bool, str, str]:
+    """Validate that (ip, port) is specific (not 0.0.0.0/::), unique internally, and free on OS/network."""
+    clean_ip = ip.strip()
+    try:
+        ip_obj = ipaddress.ip_address(clean_ip)
+    except ValueError:
+        return False, "msg_invalid_host_port", clean_ip
+    if ip_obj.is_unspecified:
+        return False, "srv_err_unspecified_ip", clean_ip
+    if not validate_port(port):
+        return False, "form_err_port", str(port)
+
+    srv_id = f"{clean_ip}:{port}"
+    # 1. Internal conflict check against configured/running servers in netprobe
+    if existing_ids and srv_id in existing_ids:
+        return False, "srv_err_internal_conflict", srv_id
+
+    family = socket.AF_INET6 if ip_obj.version == 6 else socket.AF_INET
+    # 2. Local bind check (detects local OS process already bound to ip:port)
+    bind_sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            bind_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
+        bind_sock.bind((clean_ip, port))
+        bind_sock.listen(1)
+    except OSError as exc:
+        return False, "srv_err_bind_conflict", f"{srv_id} ({exc})"
+    finally:
+        try:
+            bind_sock.close()
+        except OSError:
+            pass
+
+    # 3. Network TCP probe check (detects another instance/device answering on ip:port)
+    try:
+        conn = socket.create_connection((clean_ip, port), timeout=1.5)
+        conn.close()
+        return False, "srv_err_net_conflict", srv_id
+    except OSError:
+        return True, "", ""
+
+
+class RemoteStatusServer:
+    """Lightweight background HTTP/JSON server exposing /api/v1/health and /api/v1/status."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        snapshot_fn: Callable[[], dict[str, Any]],
+        use_auth: bool = False,
+        token: str = "",
+        conn_logger: ConnectionLogger | None = None,
+        name: str = "",
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.name = name or host
+        self.snapshot_fn = snapshot_fn
+        self.use_auth = use_auth
+        self.token = token
+        self.conn_logger = conn_logger
+        self._clients_lock = threading.Lock()
+        self._clients: dict[str, dict[str, Any]] = {}
+        self._mac_cache: dict[str, str] = {}
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.running = False
+
+    @property
+    def server_id(self) -> str:
+        return f"{self.host}:{self.port}"
+
+    def get_connected_clients(self, ttl_s: float = 30.0) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        with self._clients_lock:
+            active = [
+                dict(info)
+                for info in self._clients.values()
+                if (now - float(info.get("last_seen_mono", 0.0))) <= ttl_s
+            ]
+        active.sort(key=lambda x: float(x.get("last_seen_mono", 0.0)), reverse=True)
+        return active
+
+    def _resolve_mac(self, client_ip: str) -> str:
+        cached = self._mac_cache.get(client_ip)
+        if cached is not None:
+            return cached
+        mac = lookup_arp_mac(client_ip)
+        self._mac_cache[client_ip] = mac
+        return mac
+
+    def _record_client_hit(self, client_ip: str, ok: bool) -> None:
+        now_mono = time.monotonic()
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        mac = self._resolve_mac(client_ip)
+        if not ok:
+            if self.conn_logger is not None:
+                self.conn_logger.record(
+                    "AUTH_FAILED_401",
+                    client_ip,
+                    f"srv {self.server_id}",
+                    mac="" if mac == "—" else mac,
+                )
+            return
+        is_new = False
+        with self._clients_lock:
+            prev = self._clients.get(client_ip)
+            if prev is None or (now_mono - float(prev.get("last_seen_mono", 0.0))) > 30.0:
+                is_new = True
+            reqs = int(prev.get("requests", 0)) + 1 if prev else 1
+            self._clients[client_ip] = {
+                "server": self.server_id,
+                "ip": client_ip,
+                "mac": mac,
+                "last_seen": now_iso,
+                "last_seen_mono": now_mono,
+                "requests": reqs,
+            }
+        if is_new and self.conn_logger is not None:
+            self.conn_logger.record(
+                "CLIENT_CONNECTED",
+                client_ip,
+                f"srv {self.server_id}",
+                mac="" if mac == "—" else mac,
+            )
+
+    def start(self) -> None:
+        if self.running:
+            return
+        parent = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _authorized(self) -> bool:
+                if not parent.use_auth:
+                    return True
+                hdr = self.headers.get("Authorization", "")
+                if not hdr.startswith("Bearer "):
+                    return False
+                supplied = hdr[7:]
+                return bool(parent.token) and hmac.compare_digest(supplied, parent.token)
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = self.path.split("?", 1)[0]
+                if path == "/api/v1/health":
+                    self._send_json(200, {
+                        "status": "ok",
+                        "version": VERSION,
+                        "hostname": socket.gethostname(),
+                        "auth_required": parent.use_auth,
+                    })
+                    return
+                if path == "/api/v1/status":
+                    client_ip = str(self.client_address[0]) if self.client_address else "—"
+                    if not self._authorized():
+                        parent._record_client_hit(client_ip, False)
+                        self._send_json(401, {"error": "unauthorized"})
+                        return
+                    parent._record_client_hit(client_ip, True)
+                    snap = parent.snapshot_fn()
+                    self._send_json(200, snapshot_to_json_dict(snap, parent.host, parent.port))
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+        class _Server(ThreadingHTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        self._httpd = _Server((self.host, self.port), _Handler)
+        self.port = int(self._httpd.server_address[1])
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        self.running = True
+
+    def stop(self) -> None:
+        self.running = False
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+            except OSError:
+                pass
+            try:
+                self._httpd.server_close()
+            except OSError:
+                pass
+            self._httpd = None
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+
+class RemoteServerManager:
+    """Thread-safe manager for multiple simultaneous independent RemoteStatusServer instances."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._servers: dict[str, RemoteStatusServer] = {}
+
+    def add(self, srv: RemoteStatusServer) -> None:
+        with self._lock:
+            self._servers[srv.server_id] = srv
+
+    def get(self, server_id: str) -> RemoteStatusServer | None:
+        with self._lock:
+            return self._servers.get(server_id)
+
+    def remove(self, server_id: str) -> RemoteStatusServer | None:
+        with self._lock:
+            return self._servers.pop(server_id, None)
+
+    def running_servers(self) -> list[RemoteStatusServer]:
+        with self._lock:
+            return [s for s in self._servers.values() if s.running]
+
+    def has_running(self) -> bool:
+        with self._lock:
+            return any(s.running for s in self._servers.values())
+
+    def stop(self, server_id: str) -> RemoteStatusServer | None:
+        srv = self.remove(server_id)
+        if srv is not None:
+            srv.stop()
+        return srv
+
+    def stop_all(self) -> list[RemoteStatusServer]:
+        with self._lock:
+            srvs = list(self._servers.values())
+            self._servers.clear()
+        for srv in srvs:
+            srv.stop()
+        return srvs
+
+    def get_all_connected_clients(self, ttl_s: float = 30.0) -> list[dict[str, Any]]:
+        srvs = self.running_servers()
+        combined: list[dict[str, Any]] = []
+        for srv in srvs:
+            for c in srv.get_connected_clients(ttl_s=ttl_s):
+                item = dict(c)
+                item.setdefault("server", srv.server_id)
+                combined.append(item)
+        combined.sort(key=lambda x: float(x.get("last_seen_mono", 0.0)), reverse=True)
+        return combined
+
+
+def _format_url_host(host: str) -> str:
+    try:
+        if ipaddress.ip_address(host).version == 6:
+            return f"[{host}]"
+    except ValueError:
+        pass
+    return host
+
+
+def fetch_remote_status(
+    host: str,
+    port: int,
+    use_auth: bool = False,
+    token: str = "",
+    timeout: float = 2.5,
+) -> tuple[bool, str, str, dict[str, Any] | None]:
+    """Fetch GET /api/v1/status from a remote netprobe server."""
+    clean_host = host.strip()
+    if not validate_host(clean_host):
+        return False, "msg_invalid_host_port", clean_host, None
+    if not validate_port(port):
+        return False, "form_err_port", str(port), None
+
+    url = f"http://{_format_url_host(clean_host)}:{port}/api/v1/status"
+    headers = {"Accept": "application/json"}
+    if use_auth and token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            if not isinstance(data, dict) or "interfaces" not in data:
+                return False, "cli_err_invalid", "invalid payload", None
+            return True, "", "", snapshot_from_json_dict(data)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return False, "cli_err_auth", "401", None
+        return False, "cli_err_http", str(exc.code), None
+    except (socket.timeout, TimeoutError):
+        return False, "cli_err_timeout", f"{clean_host}:{port}", None
+    except (urllib.error.URLError, OSError) as exc:
+        return False, "cli_err_network", str(getattr(exc, "reason", exc)), None
+    except (json.JSONDecodeError, ValueError) as exc:
+        return False, "cli_err_invalid", str(exc), None

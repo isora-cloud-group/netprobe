@@ -43,6 +43,24 @@ if sys.platform == "win32":
         ]
 
 
+def _win_get_adapter_mac(iphlp: Any, if_index: int) -> str:
+    """Read the physical MAC address for a Windows interface index via GetIfEntry."""
+    try:
+        row_buf = ctypes.create_string_buffer(1024)
+        struct.pack_into("<I", row_buf, 512, if_index)
+        if iphlp.GetIfEntry(row_buf) != 0:
+            return "—"
+        addr_len = struct.unpack_from("<I", row_buf.raw, 528)[0]
+        if addr_len != 6:
+            return "—"
+        mac_bytes = row_buf.raw[532:538]
+        if not any(mac_bytes):
+            return "—"
+        return ":".join(f"{b:02X}" for b in mac_bytes)
+    except (AttributeError, OSError, ValueError, struct.error):
+        return "—"
+
+
 def _win_get_adapter_dns(iphlp: Any, if_index: int) -> str:
     """Read the primary configured IPv4 DNS server for a Windows interface index."""
     try:
@@ -120,9 +138,10 @@ def _discover_interfaces_windows() -> list[NetworkInterface]:
                     alias = alias_buf.value
             gw_ip, metric = gateways.get(if_idx, ("", 9999))
             dns_ip = _win_get_adapter_dns(iphlp, if_idx)
+            mac_addr = _win_get_adapter_mac(iphlp, int(if_idx))
             interfaces.append(NetworkInterface(
                 name=alias, ipv4=ip, if_index=int(if_idx),
-                gateway=gw_ip, dns_server=dns_ip, metric=metric, connected=True,
+                gateway=gw_ip, dns_server=dns_ip, metric=metric, connected=True, mac=mac_addr,
             ))
     except (OSError, ValueError, struct.error):
         return []
@@ -183,9 +202,16 @@ def _discover_interfaces_posix() -> list[NetworkInterface]:
                 if ip == "0.0.0.0" or ip.startswith("127."):
                     continue
                 gw_ip, metric = gateways.get(name, ("", 9999))
+                mac_addr = "—"
+                try:
+                    raw_mac = (entry / "address").read_text(encoding="utf-8").strip().upper()
+                    if raw_mac and raw_mac != "00:00:00:00:00:00" and len(raw_mac) == 17:
+                        mac_addr = raw_mac
+                except OSError:
+                    pass
                 interfaces.append(NetworkInterface(
                     name=name, ipv4=ip, if_index=if_idx,
-                    gateway=gw_ip, dns_server=dns_default if gw_ip else "", metric=metric, connected=True,
+                    gateway=gw_ip, dns_server=dns_default if gw_ip else "", metric=metric, connected=True, mac=mac_addr,
                 ))
     except OSError:
         return []
@@ -197,6 +223,18 @@ def discover_network_interfaces() -> list[NetworkInterface]:
     items = _discover_interfaces_windows() if sys.platform == "win32" else _discover_interfaces_posix()
     items.sort(key=lambda it: (0 if it.gateway else 1, it.metric, it.name.lower()))
     return items
+
+
+def get_local_interface_mac(ip: str, discovered: list[NetworkInterface] | None = None) -> str:
+    """Return the MAC address for a local interface IPv4, or '—' if loopback/unavailable."""
+    clean_ip = ip.strip()
+    if not clean_ip or clean_ip.startswith("127.") or clean_ip == "::1":
+        return "—"
+    items = discovered if discovered is not None else discover_network_interfaces()
+    for it in items:
+        if it.ipv4 == clean_ip and it.mac and it.mac != "—":
+            return it.mac
+    return "—"
 
 
 def resolve_configured_interfaces(

@@ -15,6 +15,8 @@ dist/
 
 # Runtime config & logs
 config.json
+.netprobe.key
+.netprobe.tmp
 logs/
 outages.csv
 outages.csv.*
