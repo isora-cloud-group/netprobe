@@ -1187,6 +1187,10 @@ def test_textual_mode_label_dynamic_k_and_connections_history_clear(tmp_path: Pa
             assert isinstance(app.screen, ConnectionsHistoryModal)
             hist_modal = app.screen
             assert "tz" not in hist_modal._col_keys
+            deadline = time.monotonic() + 5.0
+            while hist_modal.query_one("#conn-hist-table").row_count < 3 and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                await pilot.pause()
             assert hist_modal.query_one("#conn-hist-table").row_count >= 3
 
             # [C] opens ClearConnectionsConfirmModal with safe default focus on Cancel (#btn-no)
