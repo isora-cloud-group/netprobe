@@ -108,6 +108,7 @@ class ContinuityMonitor:
         self._recent_events: deque[tuple[str, str, str]] = deque(maxlen=4)
         self._temp_default_routing: bool = False
         self._vpn_redirected: bool = False
+        self._config_generation: int = 0
 
     @staticmethod
     def _uses_explicit_interfaces(specs: list[str]) -> bool:
@@ -235,6 +236,7 @@ class ContinuityMonitor:
         """Update monitored interfaces live, preserving state for adapters kept active."""
         cleaned = [s.strip() for s in specs if s.strip()]
         with self._lock:
+            self._config_generation += 1
             self._temp_default_routing = False
             discovered = self._discover_fn() if self._uses_explicit_interfaces(cleaned) else []
             resolved = resolve_configured_interfaces(cleaned, discovered)
@@ -277,6 +279,7 @@ class ContinuityMonitor:
     def set_vpn_mode(self, enabled: bool, use_temp_default: bool = False) -> None:
         """Toggle VPN profile thresholds and optionally switch temporarily to OS default routing."""
         with self._lock:
+            self._config_generation += 1
             self.config["vpn_mode"] = bool(enabled)
             if enabled and int(self.config.get("failures_to_down", 3)) == 3:
                 self.config["failures_to_down"] = 5
@@ -318,10 +321,13 @@ class ContinuityMonitor:
             return pool.submit(self._dns_checker_fn, obj.host, timeout_s, iface)
         return pool.submit(self._dns_checker_fn, obj.host, timeout_s)
 
-    def run_cycle(self) -> None:
-        """Probe all targets across all active interfaces simultaneously in one pool."""
+    def _execute_probes(
+        self,
+    ) -> tuple[int, list[tuple[InterfaceContext, TargetState, CheckResult]], bool, bool, float, int, int]:
+        """Collect all probe results and optional VPN OS-default check outside self._lock."""
         with self._lock:
             self._refresh_contexts_from_os()
+            generation = self._config_generation
             work_items: list[tuple[InterfaceContext, list[TargetState], list[TargetState], TargetState | None, TargetState | None]] = [
                 (ctx, list(ctx.references), list(ctx.custom_sites), ctx.dns_target, ctx.gateway_target)
                 for ctx in self.contexts
@@ -329,6 +335,8 @@ class ContinuityMonitor:
             timeout_s = float(self.config["timeout_s"])
             fail_threshold = int(self.config["failures_to_down"])
             ok_threshold = int(self.config["successes_to_up"])
+            vpn_check_eligible = bool(self.config.get("vpn_mode", False)) and not self._temp_default_routing
+            first_ref = work_items[0][1][0] if (work_items and work_items[0][1]) else None
 
         total_tasks = sum(
             len(refs) + len(sites) + (1 if dns_obj else 0) + (1 if gw_obj else 0)
@@ -343,211 +351,274 @@ class ContinuityMonitor:
                     futures.append((ctx, dns_obj, self._submit_dns(pool, dns_obj, ctx.iface, timeout_s)))
             results = [(ctx, obj, fut.result()) for ctx, obj, fut in futures]
 
-        now = self._clock_fn()
-        time_label = self._now_fn().strftime("%H:%M:%S")
-        audio_candidates: list[tuple[int, str]] = []
-
-        with self._lock:
-            profile = get_active_profile(self.config)
-            tcp_warn_ms = float(profile["tcp_warn_ms"])
-            elapsed = max(0.0, now - self._last_cycle_ts)
-            self._last_cycle_ts = now
-            for ctx in self.contexts:
-                if ctx.internet_status == "DOWN":
-                    ctx.downtime_accum_s += elapsed
-
-            transitions: dict[tuple[int, int], tuple[str | None, float | None]] = {}
+        # Run VPN OS-default check outside self._lock whenever any physical NIC fails all refs or is down.
+        os_default_checked = False
+        os_default_ok = False
+        if vpn_check_eligible and first_ref is not None:
+            ref_results_by_ctx: dict[int, list[CheckResult]] = {}
             for ctx, obj, res in results:
-                transitions[(id(ctx), id(obj))] = obj.apply_result(res, fail_threshold, ok_threshold, now, time_label)
+                if obj.group == "reference":
+                    ref_results_by_ctx.setdefault(id(ctx), []).append(res)
+            needs_vpn_check = any(
+                ctx.iface.name != "default"
+                and (
+                    ctx.internet_status == "DOWN"
+                    or (
+                        ref_results_by_ctx.get(id(ctx))
+                        and all(r.raw_status not in ("OPEN", "REFUSED") for r in ref_results_by_ctx[id(ctx)])
+                    )
+                )
+                for ctx, _refs, _sites, _dns, _gw in work_items
+            )
+            if needs_vpn_check:
+                os_default_checked = True
+                if self._checker_takes_iface:
+                    os_res = self._checker_fn(first_ref.host, first_ref.port, first_ref.method, timeout_s, None)
+                else:
+                    os_res = self._checker_fn(first_ref.host, first_ref.port, first_ref.method, timeout_s)
+                os_default_ok = os_res.raw_status in ("OPEN", "REFUSED")
 
-            for ctx in self.contexts:
-                ctx_lats = [
-                    r.latency_ms
-                    for r in ctx.references
-                    if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None
-                ]
-                ctx.latency_history.append(sum(ctx_lats) / len(ctx_lats) if ctx_lats else None)
+        return generation, results, os_default_checked, os_default_ok, timeout_s, fail_threshold, ok_threshold
 
-            valid_lats = [
+    def _apply_transitions(
+        self,
+        results: list[tuple[InterfaceContext, TargetState, CheckResult]],
+        os_default_checked: bool,
+        os_default_ok: bool,
+        fail_threshold: int,
+        ok_threshold: int,
+        now: float,
+        time_label: str,
+    ) -> list[tuple[int, str]]:
+        """Apply debounced target transitions, update history/CSV logs, and collect audio candidates."""
+        audio_candidates: list[tuple[int, str]] = []
+        profile = get_active_profile(self.config)
+        tcp_warn_ms = float(profile["tcp_warn_ms"])
+        elapsed = max(0.0, now - self._last_cycle_ts)
+        self._last_cycle_ts = now
+        for ctx in self.contexts:
+            if ctx.internet_status == "DOWN":
+                ctx.downtime_accum_s += elapsed
+
+        transitions: dict[tuple[int, int], tuple[str | None, float | None]] = {}
+        for ctx, obj, res in results:
+            transitions[(id(ctx), id(obj))] = obj.apply_result(res, fail_threshold, ok_threshold, now, time_label)
+
+        for ctx in self.contexts:
+            ctx_lats = [
                 r.latency_ms
-                for ctx in self.contexts
                 for r in ctx.references
                 if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None
             ]
-            self._latency_history.append(sum(valid_lats) / len(valid_lats) if valid_lats else None)
-            cycle_logged_transition = False
+            ctx.latency_history.append(sum(ctx_lats) / len(ctx_lats) if ctx_lats else None)
 
-            mode_lbl = "VPN" if self.config.get("vpn_mode", False) else "Directa"
-            for ctx in self.contexts:
-                prefix = ctx.log_prefix()
-                # 1. Per-interface internet rule
-                all_down = bool(ctx.references) and all(r.status == "DOWN" for r in ctx.references)
-                any_up = any(r.status == "UP" for r in ctx.references)
-                if ctx.internet_status == "UP" and all_down:
-                    ctx.internet_status = "DOWN"
-                    ctx.internet_outages += 1
-                    ctx.internet_down_since = now
-                    err = self.logger.record("INTERNET_DOWN", f"{prefix}INTERNET", "", interface=ctx.iface.name, mode=mode_lbl)
-                    if err:
-                        self._add_warning(err)
-                    self._push_event(time_label, "FAIL", f"{prefix}INTERNET_DOWN")
-                    cycle_logged_transition = True
-                    if ctx.alert_enabled:
-                        audio_candidates.append((EVENT_PRIORITY["INTERNET_DOWN"], "INTERNET_DOWN"))
-                        self.flash_type = "DOWN"
-                        self.flash_until_ts = now + FLASH_DURATION_S
-                elif ctx.internet_status == "DOWN" and any_up:
-                    dur = (now - ctx.internet_down_since) if ctx.internet_down_since is not None else 0.0
-                    ctx.internet_status = "UP"
-                    ctx.internet_down_since = None
-                    ctx.last_outage_duration_s = dur
-                    ctx.last_reconnect_summary = tr(self.language, "reconnect_summary", dur=format_duration(dur))
-                    err = self.logger.record("INTERNET_RECOVERED", f"{prefix}INTERNET", dur, interface=ctx.iface.name, mode=mode_lbl)
-                    if err:
-                        self._add_warning(err)
-                    self._push_event(time_label, "OK", f"{prefix}INTERNET_RECOVERED ({format_duration(dur)})")
-                    cycle_logged_transition = True
-                    if ctx.alert_enabled:
-                        audio_candidates.append((EVENT_PRIORITY["INTERNET_RECOVERED"], "INTERNET_RECOVERED"))
-                        self.flash_type = "RECOVERY"
-                        self.flash_until_ts = now + FLASH_DURATION_S
+        valid_lats = [
+            r.latency_ms
+            for ctx in self.contexts
+            for r in ctx.references
+            if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None
+        ]
+        self._latency_history.append(sum(valid_lats) / len(valid_lats) if valid_lats else None)
+        cycle_logged_transition = False
 
-                # 2. Per-interface DNS resolution rule
-                if ctx.dns_target is not None:
-                    if not ctx.dns_alert_active and ctx.internet_status == "UP" and ctx.dns_target.status == "DOWN":
-                        ctx.dns_alert_active = True
-                        ctx.dns_down_since = now
-                        err = self.logger.record("DNS_FAILURE", f"{prefix}{ctx.dns_target.host}", "", interface=ctx.iface.name, mode=mode_lbl)
-                        if err:
-                            self._add_warning(err)
-                        self._push_event(time_label, "WARN", f"{prefix}DNS {ctx.dns_target.host} timeout")
-                        cycle_logged_transition = True
-                        if ctx.alert_enabled:
-                            audio_candidates.append((EVENT_PRIORITY["DNS_FAILURE"], "DNS_FAILURE"))
-                    elif ctx.dns_alert_active and ctx.dns_target.status == "UP":
-                        dur = (now - ctx.dns_down_since) if ctx.dns_down_since is not None else 0.0
-                        ctx.dns_alert_active = False
-                        ctx.dns_down_since = None
-                        err = self.logger.record("DNS_RECOVERED", f"{prefix}{ctx.dns_target.host}", dur, interface=ctx.iface.name, mode=mode_lbl)
-                        if err:
-                            self._add_warning(err)
-                        self._push_event(time_label, "OK", f"{prefix}DNS {ctx.dns_target.host} recovered ({format_duration(dur)})")
-                        cycle_logged_transition = True
-                        if ctx.alert_enabled:
-                            audio_candidates.append((EVENT_PRIORITY["DNS_RECOVERED"], "DNS_RECOVERED"))
+        vpn_active = bool(self.config.get("vpn_mode", False)) and not self._temp_default_routing
+        mode_lbl = "VPN" if self.config.get("vpn_mode", False) else "Directa"
 
-                # 3. Per-interface custom sites
-                for site in ctx.custom_sites:
-                    trans, dur = transitions.get((id(ctx), id(site)), (None, None))
-                    if trans == "DOWN":
-                        err = self.logger.record("SITE_DOWN", f"{prefix}{site.log_key()}", "", interface=ctx.iface.name, mode=mode_lbl)
-                        if err:
-                            self._add_warning(err)
-                        self._push_event(time_label, "FAIL", f"{prefix}{site.log_key()} ({site.detail})")
-                        cycle_logged_transition = True
-                        if (not ctx.alert_enabled) or (ctx.internet_status == "DOWN" and site.mute_when_internet_down):
-                            site.muted_during_outage = True
-                        else:
-                            site.muted_during_outage = False
-                            audio_candidates.append((EVENT_PRIORITY["SITE_DOWN"], "SITE_DOWN"))
-                    elif trans == "RECOVERY":
-                        err = self.logger.record("SITE_RECOVERED", f"{prefix}{site.log_key()}", dur or 0.0, interface=ctx.iface.name, mode=mode_lbl)
-                        if err:
-                            self._add_warning(err)
-                        self._push_event(time_label, "OK", f"{prefix}{site.log_key()} recovered ({format_duration(dur or 0.0)})")
-                        cycle_logged_transition = True
-                        suppressed = (not ctx.alert_enabled) or site.muted_during_outage or (
-                            ctx.internet_status == "DOWN" and site.mute_when_internet_down
-                        )
-                        site.muted_during_outage = False
-                        if not suppressed:
-                            audio_candidates.append((EVENT_PRIORITY["SITE_RECOVERED"], "SITE_RECOVERED"))
+        # Evaluate _vpn_redirected BEFORE firing global WAN outage alarms/flash.
+        phys_down_after = any(
+            c.iface.name != "default"
+            and (
+                (c.internet_status == "DOWN" and not any(r.status == "UP" for r in c.references))
+                or (c.internet_status == "UP" and bool(c.references) and all(r.status == "DOWN" for r in c.references))
+            )
+            for c in self.contexts
+        )
+        if vpn_active and os_default_checked and phys_down_after:
+            self._vpn_redirected = os_default_ok
+        elif not vpn_active or not phys_down_after:
+            self._vpn_redirected = False
 
-            probe_entries: list[tuple[Any, ...]] = []
-            for ctx, obj, res in results:
-                iface_lbl = tr(self.language, "iface_default_label") if ctx.iface.name == "default" else ctx.iface.name
-                target_lbl = obj.name or obj.host
-                proto_lbl = obj.method.upper()
-                host_lbl = obj.host
-                port_lbl = str(obj.port) if (obj.method == "tcp" and obj.port) else ""
-                if res.raw_status in ("OPEN", "REFUSED"):
-                    lat_str = f"{res.latency_ms:.0f} ms" if res.latency_ms is not None else "—"
-                    tag = "OK*" if res.raw_status == "REFUSED" else "OK"
-                    ev_lbl = f"{tag} {lat_str}"
-                else:
-                    raw_reason = res.detail or "no response"
-                    reason_txt = tr(self.language, _REASON_KEYS.get(raw_reason, raw_reason))
-                    ev_lbl = f"FAIL ({reason_txt})"
-                probe_entries.append((ev_lbl, target_lbl, "", iface_lbl, mode_lbl, proto_lbl, host_lbl, port_lbl))
-            if probe_entries:
-                err = self.logger.record_many(probe_entries)
+        for ctx in self.contexts:
+            prefix = ctx.log_prefix()
+            # 1. Per-interface internet rule
+            all_down = bool(ctx.references) and all(r.status == "DOWN" for r in ctx.references)
+            any_up = any(r.status == "UP" for r in ctx.references)
+            vpn_suppressed = self._vpn_redirected and ctx.iface.name != "default"
+            if ctx.internet_status == "UP" and all_down:
+                ctx.internet_status = "DOWN"
+                ctx.internet_outages += 1
+                ctx.internet_down_since = now
+                err = self.logger.record("INTERNET_DOWN", f"{prefix}INTERNET", "", interface=ctx.iface.name, mode=mode_lbl)
                 if err:
                     self._add_warning(err)
+                self._push_event(time_label, "WARN" if vpn_suppressed else "FAIL", f"{prefix}{'VPN_REDIRECT' if vpn_suppressed else 'INTERNET_DOWN'}")
+                cycle_logged_transition = True
+                if ctx.alert_enabled and not vpn_suppressed:
+                    audio_candidates.append((EVENT_PRIORITY["INTERNET_DOWN"], "INTERNET_DOWN"))
+                    self.flash_type = "DOWN"
+                    self.flash_until_ts = now + FLASH_DURATION_S
+            elif ctx.internet_status == "DOWN" and any_up:
+                dur = (now - ctx.internet_down_since) if ctx.internet_down_since is not None else 0.0
+                ctx.internet_status = "UP"
+                ctx.internet_down_since = None
+                ctx.last_outage_duration_s = dur
+                ctx.last_reconnect_summary = tr(self.language, "reconnect_summary", dur=format_duration(dur))
+                err = self.logger.record("INTERNET_RECOVERED", f"{prefix}INTERNET", dur, interface=ctx.iface.name, mode=mode_lbl)
+                if err:
+                    self._add_warning(err)
+                self._push_event(time_label, "OK", f"{prefix}INTERNET_RECOVERED ({format_duration(dur)})")
+                cycle_logged_transition = True
+                if ctx.alert_enabled and not vpn_suppressed:
+                    audio_candidates.append((EVENT_PRIORITY["INTERNET_RECOVERED"], "INTERNET_RECOVERED"))
+                    self.flash_type = "RECOVERY"
+                    self.flash_until_ts = now + FLASH_DURATION_S
 
-            if not cycle_logged_transition and self.contexts and self.contexts[0].references:
-                multi = len(self.contexts) > 1
-                for ctx in (self.contexts if multi else [self.contexts[0]]):
-                    if not ctx.references:
-                        continue
-                    p_prefix = ctx.log_prefix() if multi else ""
-                    reachable = next(
-                        (r for r in ctx.references if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None),
-                        None,
-                    )
-                    if reachable is not None and reachable.latency_ms is not None:
-                        dest = reachable.host if reachable.method == "icmp" else f"{reachable.host}:{reachable.port}"
-                        level = "WARN" if reachable.latency_ms >= tcp_warn_ms else "OK"
-                        self._push_event(time_label, level, f"{p_prefix}{reachable.method.upper()} {dest}  {reachable.latency_ms:.0f} ms")
+            # 2. Per-interface DNS resolution rule
+            if ctx.dns_target is not None:
+                if not ctx.dns_alert_active and ctx.internet_status == "UP" and ctx.dns_target.status == "DOWN":
+                    ctx.dns_alert_active = True
+                    ctx.dns_down_since = now
+                    err = self.logger.record("DNS_FAILURE", f"{prefix}{ctx.dns_target.host}", "", interface=ctx.iface.name, mode=mode_lbl)
+                    if err:
+                        self._add_warning(err)
+                    self._push_event(time_label, "WARN", f"{prefix}DNS {ctx.dns_target.host} timeout")
+                    cycle_logged_transition = True
+                    if ctx.alert_enabled:
+                        audio_candidates.append((EVENT_PRIORITY["DNS_FAILURE"], "DNS_FAILURE"))
+                elif ctx.dns_alert_active and ctx.dns_target.status == "UP":
+                    dur = (now - ctx.dns_down_since) if ctx.dns_down_since is not None else 0.0
+                    ctx.dns_alert_active = False
+                    ctx.dns_down_since = None
+                    err = self.logger.record("DNS_RECOVERED", f"{prefix}{ctx.dns_target.host}", dur, interface=ctx.iface.name, mode=mode_lbl)
+                    if err:
+                        self._add_warning(err)
+                    self._push_event(time_label, "OK", f"{prefix}DNS {ctx.dns_target.host} recovered ({format_duration(dur)})")
+                    cycle_logged_transition = True
+                    if ctx.alert_enabled:
+                        audio_candidates.append((EVENT_PRIORITY["DNS_RECOVERED"], "DNS_RECOVERED"))
+
+            # 3. Per-interface custom sites
+            for site in ctx.custom_sites:
+                trans, dur = transitions.get((id(ctx), id(site)), (None, None))
+                if trans == "DOWN":
+                    err = self.logger.record("SITE_DOWN", f"{prefix}{site.log_key()}", "", interface=ctx.iface.name, mode=mode_lbl)
+                    if err:
+                        self._add_warning(err)
+                    self._push_event(time_label, "FAIL", f"{prefix}{site.log_key()} ({site.detail})")
+                    cycle_logged_transition = True
+                    if (not ctx.alert_enabled) or (ctx.internet_status == "DOWN" and site.mute_when_internet_down):
+                        site.muted_during_outage = True
                     else:
-                        ref = ctx.references[0]
-                        dest = ref.host if ref.method == "icmp" else f"{ref.host}:{ref.port}"
-                        self._push_event(time_label, "FAIL", f"{p_prefix}{ref.method.upper()} {dest}  {ref.detail or 'no response'}")
+                        site.muted_during_outage = False
+                        audio_candidates.append((EVENT_PRIORITY["SITE_DOWN"], "SITE_DOWN"))
+                elif trans == "RECOVERY":
+                    err = self.logger.record("SITE_RECOVERED", f"{prefix}{site.log_key()}", dur or 0.0, interface=ctx.iface.name, mode=mode_lbl)
+                    if err:
+                        self._add_warning(err)
+                    self._push_event(time_label, "OK", f"{prefix}{site.log_key()} recovered ({format_duration(dur or 0.0)})")
+                    cycle_logged_transition = True
+                    suppressed = (not ctx.alert_enabled) or site.muted_during_outage or (
+                        ctx.internet_status == "DOWN" and site.mute_when_internet_down
+                    )
+                    site.muted_during_outage = False
+                    if not suppressed:
+                        audio_candidates.append((EVENT_PRIORITY["SITE_RECOVERED"], "SITE_RECOVERED"))
 
-            # VPN traffic-redirect check: if VPN is ON, physical NICs fail, verify if OS default has connectivity.
-            self._vpn_redirected = False
-            if (
-                bool(self.config.get("vpn_mode", False))
-                and not self._temp_default_routing
-                and any(c.iface.name != "default" and c.internet_status == "DOWN" for c in self.contexts)
-                and self.contexts[0].references
-            ):
-                probe_ref = self.contexts[0].references[0]
-                if self._checker_takes_iface:
-                    os_res = self._checker_fn(probe_ref.host, probe_ref.port, probe_ref.method, timeout_s, None)
+        probe_entries: list[tuple[Any, ...]] = []
+        for ctx, obj, res in results:
+            iface_lbl = tr(self.language, "iface_default_label") if ctx.iface.name == "default" else ctx.iface.name
+            target_lbl = obj.name or obj.host
+            proto_lbl = obj.method.upper()
+            host_lbl = obj.host
+            port_lbl = str(obj.port) if (obj.method == "tcp" and obj.port) else ""
+            if res.raw_status in ("OPEN", "REFUSED"):
+                lat_str = f"{res.latency_ms:.0f} ms" if res.latency_ms is not None else "—"
+                tag = "OK*" if res.raw_status == "REFUSED" else "OK"
+                ev_lbl = f"{tag} {lat_str}"
+            else:
+                raw_reason = res.detail or "no response"
+                reason_txt = tr(self.language, _REASON_KEYS.get(raw_reason, raw_reason))
+                ev_lbl = f"FAIL ({reason_txt})"
+            probe_entries.append((ev_lbl, target_lbl, "", iface_lbl, mode_lbl, proto_lbl, host_lbl, port_lbl))
+        if probe_entries:
+            err = self.logger.record_many(probe_entries)
+            if err:
+                self._add_warning(err)
+
+        if not cycle_logged_transition and self.contexts and self.contexts[0].references:
+            multi = len(self.contexts) > 1
+            for ctx in (self.contexts if multi else [self.contexts[0]]):
+                if not ctx.references:
+                    continue
+                p_prefix = ctx.log_prefix() if multi else ""
+                reachable = next(
+                    (r for r in ctx.references if r.last_raw in ("OPEN", "REFUSED") and r.latency_ms is not None),
+                    None,
+                )
+                if reachable is not None and reachable.latency_ms is not None:
+                    dest = reachable.host if reachable.method == "icmp" else f"{reachable.host}:{reachable.port}"
+                    level = "WARN" if reachable.latency_ms >= tcp_warn_ms else "OK"
+                    self._push_event(time_label, level, f"{p_prefix}{reachable.method.upper()} {dest}  {reachable.latency_ms:.0f} ms")
                 else:
-                    os_res = self._checker_fn(probe_ref.host, probe_ref.port, probe_ref.method, timeout_s)
-                if os_res.raw_status in ("OPEN", "REFUSED"):
-                    self._vpn_redirected = True
+                    ref = ctx.references[0]
+                    dest = ref.host if ref.method == "icmp" else f"{ref.host}:{ref.port}"
+                    self._push_event(time_label, "FAIL", f"{p_prefix}{ref.method.upper()} {dest}  {ref.detail or 'no response'}")
 
-            # 4. Global audio aggregation policy across all alert-enabled interfaces
-            if self.config["audio_enabled"]:
-                if audio_candidates:
-                    audio_candidates.sort(key=lambda item: item[0])
-                    self.audio.enqueue(audio_candidates[0][1])
-                    self._last_pulse_ts = now
-                elif (
-                    self.config["alarm_mode"] == "continuity"
-                    and (now - self._last_pulse_ts) >= float(self.config["continuity_pulse_s"])
-                ):
-                    base_outage = any(
-                        c.alert_enabled and (c.internet_status == "DOWN" or c.dns_alert_active)
-                        for c in self.contexts
-                    )
-                    site_outage = any(
-                        c.alert_enabled
-                        and s.status == "DOWN"
-                        and not (c.internet_status == "DOWN" and s.mute_when_internet_down)
-                        for c in self.contexts
-                        for s in c.custom_sites
-                    )
-                    if base_outage and site_outage:
-                        ev = "CONTINUITY_PULSE" if self._pulse_rotation_idx == 0 else "SITE_DOWN"
-                        self._pulse_rotation_idx = 1 - self._pulse_rotation_idx
-                        self.audio.enqueue(ev, is_pulse=True)
-                        self._last_pulse_ts = now
-                    elif base_outage or site_outage:
-                        self.audio.enqueue("CONTINUITY_PULSE", is_pulse=True)
-                        self._last_pulse_ts = now
+        return audio_candidates
+
+    def _emit_audio(self, audio_candidates: list[tuple[int, str]], now: float) -> None:
+        """Emit highest-priority transition tones or continuity pulses with base/site differentiation."""
+        if not self.config["audio_enabled"]:
+            return
+        if audio_candidates:
+            audio_candidates.sort(key=lambda item: item[0])
+            self.audio.enqueue(audio_candidates[0][1])
+            self._last_pulse_ts = now
+            return
+        if (
+            self.config["alarm_mode"] == "continuity"
+            and (now - self._last_pulse_ts) >= float(self.config["continuity_pulse_s"])
+        ):
+            base_outage = any(
+                c.alert_enabled
+                and not (self._vpn_redirected and c.iface.name != "default")
+                and (c.internet_status == "DOWN" or c.dns_alert_active)
+                for c in self.contexts
+            )
+            site_outage = any(
+                c.alert_enabled
+                and s.status == "DOWN"
+                and not (c.internet_status == "DOWN" and s.mute_when_internet_down)
+                for c in self.contexts
+                for s in c.custom_sites
+            )
+            if base_outage and site_outage:
+                ev = "CONTINUITY_PULSE" if self._pulse_rotation_idx == 0 else "SITE_DOWN"
+                self._pulse_rotation_idx = 1 - self._pulse_rotation_idx
+                self.audio.enqueue(ev, is_pulse=True)
+                self._last_pulse_ts = now
+            elif base_outage:
+                self.audio.enqueue("CONTINUITY_PULSE", is_pulse=True)
+                self._last_pulse_ts = now
+            elif site_outage:
+                self.audio.enqueue("SITE_DOWN", is_pulse=True)
+                self._last_pulse_ts = now
+
+    def run_cycle(self) -> None:
+        """Probe all targets across all active interfaces simultaneously in one pool."""
+        generation, results, os_default_checked, os_default_ok, _timeout_s, fail_threshold, ok_threshold = (
+            self._execute_probes()
+        )
+        now = self._clock_fn()
+        time_label = self._now_fn().strftime("%H:%M:%S")
+
+        with self._lock:
+            if generation != self._config_generation:
+                return
+            audio_candidates = self._apply_transitions(
+                results, os_default_checked, os_default_ok, fail_threshold, ok_threshold, now, time_label
+            )
+            self._emit_audio(audio_candidates, now)
 
         if self._on_update is not None or self._event_queue is not None:
             snap = self.get_snapshot()
@@ -615,6 +686,7 @@ class ContinuityMonitor:
                     "interfaces": clean_ifaces,
                 }
             )
+            self._config_generation += 1
             self._sync_custom_sites_to_contexts()
             self._persist()
             lang = self.language
@@ -650,6 +722,7 @@ class ContinuityMonitor:
                 "mute_when_internet_down": mute_when_internet_down,
                 "interfaces": clean_ifaces,
             }
+            self._config_generation += 1
             self._sync_custom_sites_to_contexts()
             self._persist()
             lang = self.language
@@ -698,6 +771,7 @@ class ContinuityMonitor:
                     "interfaces": clean_ifaces,
                 }
             )
+            self._config_generation += 1
             self._sync_references_to_contexts()
             self._persist()
             lang = self.language
@@ -726,6 +800,7 @@ class ContinuityMonitor:
                 "port": port,
                 "interfaces": clean_ifaces,
             }
+            self._config_generation += 1
             self._sync_references_to_contexts()
             self._persist()
             lang = self.language
@@ -756,6 +831,7 @@ class ContinuityMonitor:
                     ctx.dns_target = None
                 ctx.dns_alert_active = False
                 ctx.dns_down_since = None
+            self._config_generation += 1
             self._persist()
             lang = self.language
         return True, tr(lang, "msg_dns_updated")
@@ -765,6 +841,7 @@ class ContinuityMonitor:
             if index < 0 or index >= len(self.config["custom_sites"]):
                 return False, tr(self.language, "msg_invalid_index")
             removed = self.config["custom_sites"].pop(index)
+            self._config_generation += 1
             self._sync_custom_sites_to_contexts()
             self._persist()
             lang = self.language
@@ -780,8 +857,11 @@ class ContinuityMonitor:
     def toggle_audio(self) -> bool:
         with self._lock:
             self.config["audio_enabled"] = not self.config["audio_enabled"]
+            enabled = self.config["audio_enabled"]
             self._persist()
-            return self.config["audio_enabled"]
+        if not enabled and hasattr(self.audio, "clear_active"):
+            self.audio.clear_active()
+        return enabled
 
     def toggle_visual_mode(self) -> bool:
         with self._lock:
@@ -792,14 +872,16 @@ class ContinuityMonitor:
     def reset_to_defaults(self) -> str:
         """Reset config.json to factory defaults in-place without deleting outages.csv."""
         with self._lock:
+            self._config_generation += 1
             self.config = copy.deepcopy(DEFAULT_CONFIG)
+            self._temp_default_routing = False
+            self._vpn_redirected = False
             self._persist()
             self.contexts = [self._build_context("default", NetworkInterface(name="default"))]
             self._latency_history.clear()
             self._recent_events.clear()
-            self._alert_state = "NONE"
-            self._flash_until = 0.0
-            self._last_flash_kind = None
+            self.flash_type = None
+            self.flash_until_ts = 0.0
             if hasattr(self.audio, "clear_active"):
                 self.audio.clear_active()
             lang = self.language
@@ -851,7 +933,10 @@ class ContinuityMonitor:
                     flash = self.flash_type
             primary = iface_snaps[0]
             alert_ifaces = [i for i in iface_snaps if i["alert_enabled"]]
-            agg_status = "DOWN" if any(i["internet_status"] == "DOWN" for i in alert_ifaces) else "UP"
+            if self._vpn_redirected:
+                agg_status = "DOWN" if any(i["internet_status"] == "DOWN" and i["name"] == "default" for i in alert_ifaces) else "UP"
+            else:
+                agg_status = "DOWN" if any(i["internet_status"] == "DOWN" for i in alert_ifaces) else "UP"
             agg_dns = any(i["dns_alert"] for i in alert_ifaces)
             agg_outages = sum(i["internet_outages"] for i in iface_snaps)
             min_avail = min(i["availability"] for i in iface_snaps)

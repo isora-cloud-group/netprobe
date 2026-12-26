@@ -56,8 +56,8 @@ def _get_active_toast(ui: UIState) -> str:
     """Return ui.message only if present and not yet expired."""
     if not ui.message:
         return ""
-    until = getattr(ui, "message_until", None)
-    if until is not None and time.monotonic() >= float(until):
+    until = ui.message_until
+    if until and time.monotonic() >= float(until):
         return ""
     return ui.message
 
@@ -139,7 +139,7 @@ def _build_interface_selector(ui: UIState, lang: str) -> Group:
     sel_table.add_column("Alarma" if lang == "es" else "Alert", justify="center", no_wrap=True, width=13)
     sel_table.add_column(tr(lang, "iface_sel_col_type"), ratio=1, justify="right", no_wrap=True)
 
-    alerts_map = getattr(ui, "iface_alerts", {})
+    alerts_map = ui.iface_alerts
     rows: list[tuple[int, str, str, str, str]] = [
         (0, tr(lang, "iface_default_label"), tr(lang, "iface_default_ip"), "default", tr(lang, "iface_type_default"))
     ]
@@ -430,14 +430,14 @@ def _build_site_form(
     console_size: tuple[int, int] | None = None,
 ) -> Group:
     """Render a clean vertical form (Host/IP, Port, Name, Protocol, [Mute]) for add/edit."""
-    cursor = int(getattr(ui, "add_cursor", 0))
-    host_val = str(getattr(ui, "add_host", ""))
-    port_val = str(getattr(ui, "add_port", "443"))
-    name_val = str(getattr(ui, "add_name", ""))
-    method_val = str(getattr(ui, "add_method", "tcp")).lower()
-    target_type = str(getattr(ui, "add_target_type", "internet" if is_ref else "service")).lower()
-    mute_val = bool(getattr(ui, "add_mute", True))
-    error_msg = str(getattr(ui, "add_error", ""))
+    cursor = int(ui.add_cursor)
+    host_val = str(ui.add_host)
+    port_val = str(ui.add_port)
+    name_val = str(ui.add_name)
+    method_val = str(ui.add_method).lower()
+    target_type = str(ui.add_target_type or ("internet" if is_ref else "service")).lower()
+    mute_val = bool(ui.add_mute)
+    error_msg = str(ui.add_error)
     field_w = max(18, (int(console_size[0]) if console_size is not None else 100) - 38)
 
     if lang == "es":
@@ -469,9 +469,9 @@ def _build_site_form(
         style = f"bold {THEME_ACCENT}" if is_foc else THEME_MUTED
         return Text(f"{prefix}{labels[idx]}:", style=style)
 
-    host_pos = int(getattr(ui, "add_host_pos", len(host_val)))
-    port_pos = int(getattr(ui, "add_port_pos", len(port_val)))
-    name_pos = int(getattr(ui, "add_name_pos", len(name_val)))
+    host_pos = int(ui.add_host_pos)
+    port_pos = int(ui.add_port_pos)
+    name_pos = int(ui.add_name_pos)
 
     host_txt = _render_editable_field(host_val, host_pos, cursor == 0, field_w, placeholder="-")
 
@@ -506,12 +506,12 @@ def _build_site_form(
             mute_txt.append(yes_no, style=THEME_TEXT if cursor == 5 else THEME_MUTED)
             form.add_row(_lbl(5), mute_txt)
 
-            sel_ifaces = list(getattr(ui, "add_interfaces", []))
+            sel_ifaces = list(ui.add_interfaces)
             iface_lbl = ", ".join(sel_ifaces) if sel_ifaces else all_ifaces_lbl
             iface_txt = Text(f"[{iface_lbl}]", style=f"bold {THEME_ACCENT}" if cursor == 6 else THEME_TEXT)
             form.add_row(_lbl(6), iface_txt)
         else:
-            sel_ifaces = list(getattr(ui, "add_interfaces", []))
+            sel_ifaces = list(ui.add_interfaces)
             iface_lbl = ", ".join(sel_ifaces) if sel_ifaces else all_ifaces_lbl
             iface_txt = Text(f"[{iface_lbl}]", style=f"bold {THEME_ACCENT}" if cursor == 5 else THEME_TEXT)
             form.add_row(_lbl(6, focused=(cursor == 5)), iface_txt)
@@ -538,11 +538,11 @@ def _build_dns_form(
     console_size: tuple[int, int] | None = None,
 ) -> Group:
     """Render a clean 3-field vertical form for configuring DNS monitoring."""
-    cursor = int(getattr(ui, "dns_cursor", 0))
-    enabled = bool(getattr(ui, "dns_enabled", True))
-    domain_val = str(getattr(ui, "dns_domain", "google.com"))
-    server_val = str(getattr(ui, "dns_server", ""))
-    error_msg = str(getattr(ui, "add_error", ""))
+    cursor = int(ui.dns_cursor)
+    enabled = bool(ui.dns_enabled)
+    domain_val = str(ui.dns_domain)
+    server_val = str(ui.dns_server)
+    error_msg = str(ui.add_error)
     field_w = max(18, (int(console_size[0]) if console_size is not None else 100) - 38)
 
     if lang == "es":
@@ -573,8 +573,8 @@ def _build_dns_form(
     en_txt.append(f"{en_box} ", style=f"bold {THEME_ACCENT}" if (enabled or cursor == 0) else THEME_BORDER)
     en_txt.append(yes_no, style=THEME_TEXT if cursor == 0 else THEME_MUTED)
 
-    dom_pos = int(getattr(ui, "dns_domain_pos", len(domain_val)))
-    srv_pos = int(getattr(ui, "dns_server_pos", len(server_val)))
+    dom_pos = int(ui.dns_domain_pos)
+    srv_pos = int(ui.dns_server_pos)
     dom_txt = _render_editable_field(domain_val, dom_pos, cursor == 1, field_w, placeholder="-")
     srv_txt = _render_editable_field(server_val, srv_pos, cursor == 2, field_w, placeholder=srv_ph)
 
@@ -597,51 +597,9 @@ def _build_dns_form(
     return Group(*items)
 
 
-def _build_ref_dns_picker(snap: dict[str, Any], ui: UIState, lang: str) -> Group:
-    """Render a vertical list to choose DNS or a Reference target to modify."""
-    pick_cursor = int(getattr(ui, "ref_pick_cursor", 0))
-    refs = snap["references"]
-    dns_obj = snap.get("dns")
-
-    site_table = Table(expand=True, box=None, padding=(0, 1), header_style=f"bold {THEME_MUTED}")
-    site_table.add_column("#", justify="right", no_wrap=True, width=5)
-    site_table.add_column(tr(lang, "col_group"), no_wrap=True, width=10)
-    site_table.add_column(tr(lang, "col_name"), overflow="fold")
-    site_table.add_column(tr(lang, "col_host"), no_wrap=True)
-
-    rows: list[tuple[str, str, str]] = []
-    if dns_obj is not None:
-        dns_lbl = dns_obj.name if dns_obj.name.startswith("DNS (") else tr(lang, "name_system_dns")
-        rows.append((tr(lang, "grp_dns"), dns_lbl, dns_obj.host))
-    else:
-        rows.append((tr(lang, "grp_dns"), tr(lang, "name_system_dns"), "OFF"))
-    for ref in refs:
-        dest = ref.host if ref.method == "icmp" else f"{ref.host}:{ref.port}"
-        rows.append((tr(lang, "grp_ref"), ref.name, dest))
-
-    for i, (grp, name, dest) in enumerate(rows):
-        focused = i == pick_cursor
-        prefix = ">" if focused else " "
-        site_table.add_row(
-            Text(f"{prefix} {i + 1}", style=f"bold {THEME_ACCENT}" if focused else THEME_MUTED),
-            Text(grp, style=THEME_MUTED),
-            Text(name, style=f"bold {THEME_ACCENT}" if focused else THEME_TEXT),
-            Text(dest, style=THEME_TEXT if focused else THEME_MUTED),
-        )
-
-    help_txt = "[↑/↓] Mover  [Enter] Modificar  [Esc] Volver" if lang == "es" else "[↑/↓] Move  [Enter] Modify  [Esc] Back"
-    return Group(
-        _section_rule(tr(lang, "menu_edit_ref_pick_title"), f"bold {THEME_ACCENT}"),
-        site_table,
-        Text(""),
-        Rule(style=THEME_BORDER),
-        Align.center(Text(help_txt, style=THEME_MUTED)),
-    )
-
-
 def _build_edit_picker(snap: dict[str, Any], ui: UIState, lang: str) -> Group:
     """Render a unified vertical list to choose any target (Service, Internet, or DNS) to modify."""
-    pick_cursor = int(getattr(ui, "edit_pick_cursor", 0))
+    pick_cursor = int(ui.edit_pick_cursor)
     site_table = Table(expand=True, box=None, padding=(0, 1), header_style=f"bold {THEME_MUTED}")
     site_table.add_column("#", justify="right", no_wrap=True, width=5)
     site_table.add_column(tr(lang, "col_group"), no_wrap=True, width=10)
@@ -649,7 +607,7 @@ def _build_edit_picker(snap: dict[str, Any], ui: UIState, lang: str) -> Group:
     site_table.add_column(tr(lang, "col_host"), no_wrap=True)
     site_table.add_column(tr(lang, "col_method"), no_wrap=True, width=6)
 
-    items = list(getattr(ui, "edit_items", []))
+    items = list(ui.edit_items)
     if not items:
         for i, site in enumerate(snap["custom_sites"]):
             dest = site.host if site.method in ("icmp", "dns") else f"{site.host}:{site.port}"
@@ -692,12 +650,12 @@ def _build_history_view(
     console_size: tuple[int, int] | None = None,
 ) -> Group:
     """Render scrollable CSV outage history inside the persistent App Shell."""
-    rows: list[dict[str, str]] = list(getattr(ui, "history_rows", []))
+    rows: list[dict[str, str]] = list(ui.history_rows)
     term_h = int(console_size[1]) if console_size is not None else 28
     visible_rows = max(3, term_h - 15)
     total = len(rows)
     max_off = max(0, total - visible_rows)
-    offset = max(0, min(int(getattr(ui, "history_offset", 0)), max_off))
+    offset = max(0, min(int(ui.history_offset), max_off))
     page = rows[offset: offset + visible_rows]
     toast_msg = _get_active_toast(ui)
 
@@ -805,7 +763,7 @@ def _build_history_view(
 
     start_idx = offset + 1
     end_idx = offset + len(page)
-    if bool(getattr(ui, "history_clear_confirm", False)):
+    if ui.history_clear_confirm:
         confirm_txt = (
             "¿Archivar el historial actual e iniciar uno limpio?  [S / Enter] Sí, archivar   [N / Esc] Cancelar"
             if lang == "es"
@@ -835,8 +793,8 @@ def _build_history_view(
 
 def _build_open_error_view(ui: UIState, lang: str) -> Group:
     """Render centered fallback modal when the OS editor cannot open outages.csv."""
-    err_msg = str(getattr(ui, "open_err_msg", "Error")).strip()
-    path_str = str(getattr(ui, "open_err_path", "")).strip()
+    err_msg = str(ui.open_err_msg or "Error").strip()
+    path_str = str(ui.open_err_path).strip()
     return Group(
         _section_rule(tr(lang, "open_err_title"), f"bold {THEME_ERR}"),
         Text(""),
@@ -884,9 +842,9 @@ def _build_vpn_confirm_view(lang: str) -> Group:
 
 def _build_site_ifaces_picker(ui: UIState, lang: str) -> Group:
     """Render compact active-interfaces checklist for assigning a Service host."""
-    choices: list[str] = list(getattr(ui, "site_ifaces_choices", []))
-    selected: list[str] = list(getattr(ui, "add_interfaces", []))
-    cursor = int(getattr(ui, "site_ifaces_cursor", 0))
+    choices: list[str] = list(ui.site_ifaces_choices)
+    selected: list[str] = list(ui.add_interfaces)
+    cursor = int(ui.site_ifaces_cursor)
 
     title = "Asignar Interfaces Activas" if lang == "es" else "Assign Active Interfaces"
     all_lbl = "Todas las activas" if lang == "es" else "All active"
@@ -1140,7 +1098,7 @@ def build_view(
         if has_outage or snap.get("flash") == "DOWN":
             flash = "DOWN"
         elif (
-            time.monotonic() < float(getattr(ui, "recovery_banner_until", 0.0))
+            time.monotonic() < float(ui.recovery_banner_until)
             or snap.get("flash") == "RECOVERY"
         ):
             flash = "RECOVERY"
@@ -1473,10 +1431,10 @@ def build_view(
         body_height = max(1, height - shell_chrome - len(top_lines) - len(bot_lines))
         total_lines = len(body_lines)
         max_scroll = max(0, total_lines - body_height)
-        scroll_offset = max(0, min(int(getattr(ui, "dash_scroll", 0)), max_scroll))
-        setattr(ui, "dash_scroll", scroll_offset)
-        setattr(ui, "dash_max_scroll", max_scroll)
-        setattr(ui, "dash_page_size", body_height)
+        scroll_offset = max(0, min(int(ui.dash_scroll), max_scroll))
+        ui.dash_scroll = scroll_offset
+        ui.dash_max_scroll = max_scroll
+        ui.dash_page_size = body_height
         visible_body: Any = _SlicedLines(body_lines[scroll_offset: scroll_offset + body_height])
         if max_scroll > 0:
             end_line = min(total_lines, scroll_offset + body_height)

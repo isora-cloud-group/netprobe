@@ -1,0 +1,489 @@
+/* Netprobe v1.4.0 corporate dark stylesheet for Textual */
+
+Screen {
+    background: #121212;
+    color: #d4d4d4;
+    overflow: hidden;
+}
+
+/* ---------- Outer App Shell ---------- */
+#app-shell {
+    width: 1fr;
+    height: 1fr;
+    border: round #555555;
+    border-title-align: right;
+    border-title-color: #808080;
+    margin: 1 1 0 1;
+    padding: 0 1;
+    background: #121212;
+}
+
+.compact-mode #app-shell {
+    margin: 0;
+    padding: 0 1;
+}
+
+/* ---------- Shell header ---------- */
+#shell-header {
+    height: 3;
+    width: 100%;
+    padding: 0 1;
+    background: #121212;
+    border-bottom: solid #555555;
+    box-sizing: content-box;
+}
+
+#shell-header.alert-down {
+    background: #7a1f1f;
+    color: #ffffff;
+    border-bottom: solid #f44747;
+    content-align: center middle;
+    text-align: center;
+    text-style: bold;
+}
+
+#shell-header.alert-recovery {
+    background: #1f4d2a;
+    color: #e6ffe6;
+    border-bottom: solid #6a9955;
+    content-align: center middle;
+    text-align: center;
+    text-style: bold;
+}
+
+#header-normal-row {
+    width: 100%;
+    height: 3;
+    align: center middle;
+}
+
+#header-alert-text {
+    width: 100%;
+    height: 3;
+    content-align: center middle;
+    text-align: center;
+    text-style: bold;
+    display: none;
+}
+
+#shell-header.alert-down #header-normal-row,
+#shell-header.alert-recovery #header-normal-row {
+    display: none;
+}
+
+#shell-header.alert-down #header-alert-text,
+#shell-header.alert-recovery #header-alert-text {
+    display: block;
+}
+
+#header-icon {
+    width: auto;
+    height: 3;
+    color: #569cd6;
+    padding-right: 2;
+}
+
+#header-titles {
+    width: auto;
+    height: 3;
+    content-align: center middle;
+    text-align: center;
+}
+
+/* ---------- Diagnostics summary bar ---------- */
+#diag-bar {
+    height: auto;
+    width: 100%;
+    padding: 0 1;
+    background: #121212;
+    border-bottom: solid #555555;
+}
+
+/* ---------- Main scroll region ---------- */
+#dashboard-scroll {
+    width: 100%;
+    height: 1fr;
+    padding: 0 1;
+    scrollbar-size: 1 1;
+    scrollbar-color: #555555;
+    scrollbar-background: #181818;
+}
+
+.iface-card {
+    width: 100%;
+    height: auto;
+    border: round #555555;
+    padding: 0 1;
+    margin-bottom: 1;
+    background: #151515;
+}
+
+.iface-card.card-down {
+    border: round #f44747;
+}
+
+.iface-card.card-warn {
+    border: round #cca700;
+}
+
+#events-card {
+    width: 100%;
+    height: auto;
+    border: round #555555;
+    padding: 0 1;
+    margin-bottom: 0;
+    background: #151515;
+}
+
+/* ---------- Compact sidecar mode (< 70 cols) ---------- */
+#compact-header {
+    display: none;
+    height: 1;
+    width: 100%;
+    content-align: center middle;
+    text-align: center;
+    background: #181818;
+    border-bottom: solid #555555;
+    box-sizing: content-box;
+}
+
+#compact-body {
+    display: none;
+    width: 100%;
+    height: 1fr;
+    padding: 0 1;
+}
+
+#compact-footer {
+    display: none;
+    dock: bottom;
+    width: 100%;
+    height: 3;
+    border-top: solid #555555;
+    background: #121212;
+    align: center middle;
+}
+
+#compact-author {
+    width: 100%;
+    height: 1;
+    color: #808080;
+    text-align: center;
+}
+
+#compact-btn-row {
+    width: 100%;
+    height: 1;
+    align: center middle;
+}
+
+.compact-mode #shell-header,
+.compact-mode #diag-bar,
+.compact-mode #dashboard-scroll,
+.compact-mode #bottom-dock {
+    display: none;
+}
+
+.compact-mode #compact-header {
+    display: block;
+}
+
+.compact-mode #compact-body {
+    display: block;
+}
+
+.compact-mode #compact-footer {
+    display: block;
+}
+
+/* ---------- Bottom docked status, hotkeys & footer ---------- */
+#bottom-dock {
+    dock: bottom;
+    width: 100%;
+    height: auto;
+    background: #121212;
+    border-top: solid #555555;
+    padding: 0;
+}
+
+#status-toast-row {
+    width: 100%;
+    height: 1;
+    content-align: center middle;
+    text-align: center;
+}
+
+#hotkeys-grid {
+    width: 100%;
+    height: 3;
+    layout: grid;
+    grid-size: 4 3;
+    grid-gutter: 0 1;
+    padding: 0 1;
+}
+
+#hotkeys-grid.cols-2 {
+    grid-size: 2 6;
+    height: 6;
+}
+
+.hotkey-btn {
+    width: 1fr;
+    min-width: 12;
+    height: 1;
+    padding: 0 0;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: #808080;
+    content-align: left middle;
+    text-align: left;
+}
+
+.hotkey-btn:hover {
+    background: #252526;
+    color: #d4d4d4;
+}
+
+.hotkey-btn:focus {
+    background: #264f78;
+    color: #ffffff;
+}
+
+.compact-bar-btn {
+    width: auto;
+    min-width: 8;
+    height: 1;
+    padding: 0 1;
+    margin: 0 1;
+    border: none;
+    background: transparent;
+    color: #d4d4d4;
+}
+
+.compact-bar-btn:hover {
+    background: #252526;
+    color: #569cd6;
+}
+
+#footer-bar {
+    width: 100%;
+    height: 2;
+    color: #808080;
+    text-align: center;
+    content-align: center middle;
+    border-top: solid #555555;
+}
+
+/* ---------- Modal screens ---------- */
+ModalScreen {
+    align: center middle;
+    background: rgba(0, 0, 0, 0.72);
+}
+
+.modal-box {
+    width: 84%;
+    max-width: 96;
+    height: auto;
+    max-height: 92%;
+    background: #181818;
+    border: round #569cd6;
+    padding: 1 2;
+}
+
+.modal-box.modal-wide {
+    width: 96%;
+    max-width: 160;
+    height: 90%;
+}
+
+.modal-box.modal-narrow {
+    width: 72%;
+    max-width: 68;
+}
+
+.modal-title {
+    width: 100%;
+    height: 2;
+    color: #569cd6;
+    text-style: bold;
+    border-bottom: solid #555555;
+    margin-bottom: 1;
+    padding-bottom: 0;
+}
+
+.modal-hint {
+    width: 100%;
+    height: auto;
+    color: #808080;
+    margin-top: 1;
+}
+
+.modal-error {
+    width: 100%;
+    height: auto;
+    color: #f44747;
+    text-style: bold;
+    margin-top: 1;
+}
+
+.modal-body-text {
+    width: 100%;
+    height: auto;
+    color: #d4d4d4;
+    margin: 1 0;
+    text-align: center;
+}
+
+.modal-btn-bar {
+    width: 100%;
+    height: auto;
+    align: center middle;
+    margin-top: 1;
+    border-top: solid #555555;
+    padding-top: 1;
+}
+
+.modal-btn {
+    margin: 0 1;
+    min-width: 12;
+    height: 1;
+    border: none;
+    background: #252526;
+    color: #d4d4d4;
+    padding: 0 2;
+}
+
+.modal-btn:hover {
+    background: #333333;
+    color: #ffffff;
+}
+
+.modal-btn.btn-primary {
+    background: #264f78;
+    color: #ffffff;
+    text-style: bold;
+}
+
+.modal-btn.btn-primary:hover {
+    background: #3a6fa3;
+}
+
+.modal-btn.btn-danger {
+    background: #6b2222;
+    color: #ffffff;
+}
+
+.modal-btn.btn-danger:hover {
+    background: #8f2d2d;
+}
+
+.form-row {
+    width: 100%;
+    height: auto;
+    min-height: 1;
+    margin-bottom: 1;
+    align: left middle;
+}
+
+.form-label {
+    width: 24;
+    color: #808080;
+}
+
+.form-input {
+    width: 1fr;
+    height: 1;
+    border: none;
+    background: #252526;
+    color: #d4d4d4;
+    padding: 0 1;
+}
+
+.form-input:focus {
+    background: #2d3e50;
+    color: #ffffff;
+}
+
+.form-toggle-btn {
+    width: 1fr;
+    height: 1;
+    border: none;
+    background: #252526;
+    color: #d4d4d4;
+    text-align: left;
+    content-align: left middle;
+    padding: 0 1;
+}
+
+.form-toggle-btn:hover {
+    background: #333333;
+}
+
+.form-toggle-btn:focus {
+    background: #264f78;
+    color: #ffffff;
+    text-style: bold;
+}
+
+.modal-table {
+    width: 100%;
+    height: 1fr;
+    min-height: 6;
+    background: #141414;
+    border: solid #333333;
+}
+
+.modal-table > .datatable--header {
+    background: #1e1e1e;
+    color: #569cd6;
+    text-style: bold;
+}
+
+.modal-table > .datatable--cursor {
+    background: #264f78;
+    color: #ffffff;
+}
+
+.picker-scroll {
+    width: 100%;
+    height: auto;
+    max-height: 18;
+    border: solid #333333;
+    background: #141414;
+}
+
+.picker-row {
+    width: 100%;
+    height: 1;
+    border: none;
+    background: transparent;
+    color: #d4d4d4;
+    text-align: left;
+    content-align: left middle;
+    padding: 0 1;
+}
+
+.picker-row:hover {
+    background: #252526;
+}
+
+.picker-row:focus {
+    background: #264f78;
+    color: #ffffff;
+    text-style: bold;
+}
+
+.credits-line {
+    width: 100%;
+    height: 1;
+    text-align: center;
+    color: #d4d4d4;
+}
+
+.credits-muted {
+    width: 100%;
+    height: 1;
+    text-align: center;
+    color: #808080;
+}

@@ -196,6 +196,19 @@ class AudioEngine:
         if self._thread.is_alive():
             self._thread.join(timeout=1.5)
 
+    def clear_active(self) -> None:
+        """Drain pending queued alerts while preserving any shutdown sentinel (None)."""
+        saw_sentinel = False
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                saw_sentinel = True
+        if saw_sentinel:
+            self._queue.put(None)
+
     def enqueue(self, event_name: str, is_pulse: bool = False) -> None:
         """Queue a tone sequence without blocking; drop pulses when already busy."""
         if event_name not in TONES:

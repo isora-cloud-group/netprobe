@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.4.0-beta.1] - 2026-12-25 (Pre-release)
+
+> Beta pre-release undergoing visual polish before `v1.4.0` stable.
+
+### Added
+- **Textual TUI Migration & Native Mouse Support:** Added `NetprobeApp` ([netprobe/tui/textual_app.py](netprobe/tui/textual_app.py)), [netprobe.tcss](netprobe/tui/netprobe.tcss), and `ModalScreen` dialogs ([netprobe/tui/modals.py](netprobe/tui/modals.py)) with mouse clicks on the bottom 4×3 hotkey bar, modal buttons/toggles, wheel scrolling, and clickable column sorting in `[H] History`, while preserving all keyboard shortcuts and the Rich outer-shell aesthetic.
+- **Isolated `.venv` Launchers:** Added `run.ps1`, `run.bat`, and `run.sh` to auto-create `.venv/`, install `requirements.txt` (`textual`, `rich`) on first run or hash change, and forward all CLI arguments.
+
+### Fixed
+- **Core Concurrency & Probe Accuracy:** Moved VPN OS-default check outside `self._lock`, evaluated `_vpn_redirected` before global WAN outage alarms, added `_config_generation` to drop stale in-flight probe results, separated `SITE_DOWN` continuity pulses from `CONTINUITY_PULSE`, and updated bound `check_tcp` to parse literal IPv4 addresses directly and time only `sock.connect`.
+- **Persistence, DNS, Audio & Audit:** Switched `save_config` and `_migrate_header_if_needed` to atomic `.tmp` + `os.replace` writes, deduplicated OS `getaddrinfo` daemon threads in `check_dns`, implemented `AudioEngine.clear_active()` preserving the `None` shutdown sentinel, surfaced legacy log migration warnings in `cli.py`, and included `*.tcss` in `audit.py` inventory/decompilation.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

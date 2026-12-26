@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.3.0`)
+### Network Continuity Probe (`v1.4.0-beta.1`)
 
 - **Component:** `netprobe` (CLI & Rich TUI Network Continuity Multimeter)
-- **Version:** `1.3.0`
+- **Version:** `1.4.0-beta.1`
 - **License:** `Apache-2.0`
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
 - **AI Engineering:** Google Antigravity AI

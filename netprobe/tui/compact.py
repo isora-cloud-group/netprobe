@@ -161,10 +161,10 @@ def render_compact(snap: dict[str, Any], ui: Any, width: int, height: int) -> An
     body_budget = max(1, height - 5)
     total_body = len(body_lines)
     max_scroll = max(0, total_body - body_budget)
-    scroll_off = max(0, min(int(getattr(ui, "dash_scroll", 0)), max_scroll))
-    setattr(ui, "dash_scroll", scroll_off)
-    setattr(ui, "dash_max_scroll", max_scroll)
-    setattr(ui, "dash_page_size", body_budget)
+    scroll_off = max(0, min(int(ui.dash_scroll), max_scroll))
+    ui.dash_scroll = scroll_off
+    ui.dash_max_scroll = max_scroll
+    ui.dash_page_size = body_budget
     visible = body_lines[scroll_off: scroll_off + body_budget]
 
     pad_count = max(0, body_budget - len(visible))

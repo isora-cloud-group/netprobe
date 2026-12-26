@@ -76,12 +76,19 @@ def _read_number(
 
 
 def save_config(path: Path, config: dict[str, Any]) -> str | None:
-    """Persist config.json and return None on success or an error message."""
+    """Persist config.json atomically (.tmp + os.replace) and return None on success or an error message."""
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
         return None
     except OSError as exc:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
         return f"Could not save {path.name}: {exc}"
 
 
@@ -273,8 +280,18 @@ class OutageLogger:
                 migrated.append([row[0], row[1] or "—", row[2] or "SYSTEM", "—", row[4], "", "", "", row[3], row[5]])
             elif len(row) >= 4:
                 migrated.append([row[0], "—", "SYSTEM", "—", row[2], "", "", "", row[1], row[3]])
-        with self.path.open("w", newline="", encoding="utf-8") as wfh:
-            csv.writer(wfh).writerows(migrated)
+        tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        try:
+            with tmp_path.open("w", newline="", encoding="utf-8") as wfh:
+                csv.writer(wfh).writerows(migrated)
+            os.replace(tmp_path, self.path)
+        except OSError:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            raise
 
     def _write_row(
         self,

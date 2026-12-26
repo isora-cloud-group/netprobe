@@ -798,7 +798,14 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
 
 
 def run_tui(monitor: ContinuityMonitor) -> None:
-    """Start background monitoring, key capture, and the live Rich dashboard."""
+    """Launch the Textual TUI application with full keyboard and mouse support."""
+    from netprobe.tui.textual_app import NetprobeApp
+
+    NetprobeApp(monitor).run()
+
+
+def run_rich_tui(monitor: ContinuityMonitor) -> None:
+    """Legacy Rich Live fallback dashboard (kept for diagnostics)."""
     console = Console()
     ui = UIState()
     stop_event = threading.Event()

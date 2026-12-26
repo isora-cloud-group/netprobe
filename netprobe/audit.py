@@ -230,10 +230,11 @@ def collect_bundle_inventory() -> list[dict[str, Any]]:
         candidates = sorted(p for p in bundle_dir.rglob("*") if p.is_file())
     else:
         pkg_dir = get_package_dir()
-        candidates = sorted(p for p in pkg_dir.rglob("*.py") if "__pycache__" not in p.parts)
+        candidates = sorted(
+            p for p in pkg_dir.rglob("*")
+            if p.is_file() and p.suffix in (".py", ".tcss") and "__pycache__" not in p.parts
+        )
         for name in BUNDLED_AUDIT_FILES:
-            if name == "netprobe.py":
-                continue
             extra = bundle_dir / name
             if extra.is_file():
                 candidates.append(extra)
@@ -326,9 +327,13 @@ def run_decompile(output_dir: Path) -> int:
     notes: list[str] = []
 
     try:
-        # 1. Extract all package Python files preserving directory layout.
-        py_files = sorted(p for p in pkg_dir.rglob("*.py") if "__pycache__" not in p.parts) if pkg_dir.is_dir() else []
-        for src in py_files:
+        # 1. Extract all package Python and Textual CSS files preserving directory layout.
+        src_files = sorted(
+            p for p in pkg_dir.rglob("*")
+            if p.is_file() and p.suffix in (".py", ".tcss") and "__pycache__" not in p.parts
+        ) if pkg_dir.is_dir() else []
+        py_files = [p for p in src_files if p.suffix == ".py"]
+        for src in src_files:
             rel = src.relative_to(pkg_dir)
             dst = out / "netprobe" / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -354,8 +359,6 @@ def run_decompile(output_dir: Path) -> int:
 
         # 2. Extract readable project metadata files.
         for name in BUNDLED_AUDIT_FILES:
-            if name == "netprobe.py":
-                continue
             src = bundle_dir / name
             if src.is_file():
                 dst = out / name

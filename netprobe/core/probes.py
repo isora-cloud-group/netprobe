@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import socket
@@ -10,9 +11,104 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 
 from netprobe.core.interfaces import _apply_socket_interface_binding, discover_network_interfaces
 from netprobe.models import CheckResult, NetworkInterface, validate_host
+
+_INFLIGHT_DNS_LOCK = threading.Lock()
+_INFLIGHT_OS_DNS: set[str] = set()
+_SYSTEM_DNS_CACHE: tuple[float, str] = (0.0, "")
+_SYSTEM_DNS_TTL_S = 30.0
+
+
+def _detect_system_dns_fallback() -> str:
+    """Return the first OS-detected adapter DNS server (cached), falling back to 1.1.1.1."""
+    global _SYSTEM_DNS_CACHE
+    now = time.monotonic()
+    cached_ts, cached_ip = _SYSTEM_DNS_CACHE
+    if cached_ip and (now - cached_ts) < _SYSTEM_DNS_TTL_S:
+        return cached_ip
+    detected = ""
+    try:
+        for discovered in discover_network_interfaces():
+            if discovered.dns_server:
+                detected = discovered.dns_server.strip()
+                break
+    except OSError:
+        detected = ""
+    result = detected or "1.1.1.1"
+    _SYSTEM_DNS_CACHE = (now, result)
+    return result
+
+
+def _skip_dns_name(resp: bytes, offset: int) -> int:
+    """Advance offset past an RFC 1035 domain name (including compression pointers)."""
+    length = len(resp)
+    while offset < length:
+        label_len = resp[offset]
+        if label_len == 0:
+            return offset + 1
+        if (label_len & 0xC0) == 0xC0:
+            return offset + 2
+        offset += 1 + label_len
+    return length
+
+
+def _extract_a_record_ip(txid: int, resp: bytes) -> str | None:
+    """Extract the first IPv4 A record address from a valid RFC 1035 response."""
+    if not _is_valid_dns_response(txid, resp):
+        return None
+    _rid, _flags, qdcount, ancount = struct.unpack("!HHHH", resp[:8])
+    offset = 12
+    for _ in range(qdcount):
+        offset = _skip_dns_name(resp, offset)
+        offset += 4
+        if offset > len(resp):
+            return None
+    for _ in range(ancount):
+        offset = _skip_dns_name(resp, offset)
+        if offset + 10 > len(resp):
+            return None
+        rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", resp[offset : offset + 10])
+        offset += 10
+        if offset + rdlen > len(resp):
+            return None
+        if rtype == 1 and rclass == 1 and rdlen == 4:
+            return socket.inet_ntop(socket.AF_INET, resp[offset : offset + 4])
+        offset += rdlen
+    return None
+
+
+def _resolve_ipv4_bound(
+    hostname: str,
+    timeout_s: float,
+    iface: NetworkInterface,
+    dns_server_override: str = "",
+) -> str | None:
+    """Resolve hostname to an IPv4 string using literal parse or an adapter-bound DNS query."""
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+        if isinstance(ip_obj, ipaddress.IPv4Address):
+            return str(ip_obj)
+    except ValueError:
+        pass
+    bind_iface = iface.name != "default"
+    dns_server = dns_server_override.strip() or iface.dns_server or _detect_system_dns_fallback()
+    txid, packet = _build_dns_query(hostname)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
+            udp_sock.settimeout(timeout_s)
+            if bind_iface:
+                _apply_socket_interface_binding(udp_sock, iface)
+            udp_sock.sendto(packet, (dns_server, 53))
+            resp, _ = udp_sock.recvfrom(4096)
+            resolved = _extract_a_record_ip(txid, resp)
+            if resolved:
+                return resolved
+    except (TimeoutError, socket.timeout, OSError):
+        pass
+    return None
 
 def _build_dns_query(hostname: str) -> tuple[int, bytes]:
     """Build a minimal RFC 1035 A-record DNS query packet."""
@@ -40,8 +136,8 @@ def _is_valid_dns_response(txid: int, resp: bytes) -> bool:
 
 def check_tcp(host: str, port: int, timeout_s: float, iface: NetworkInterface | None = None) -> CheckResult:
     """Open a TCP connection distinguishing OPEN, REFUSED, and NO_RESPONSE."""
-    start = time.perf_counter()
     if iface is None or iface.name == "default":
+        start = time.perf_counter()
         try:
             with socket.create_connection((host, port), timeout=timeout_s):
                 return CheckResult("OPEN", (time.perf_counter() - start) * 1000.0, "")
@@ -52,16 +148,16 @@ def check_tcp(host: str, port: int, timeout_s: float, iface: NetworkInterface | 
 
     if not iface.connected or not iface.ipv4:
         return CheckResult("NO_RESPONSE", None, "adapter disconnected")
-    try:
-        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
-        target_ip = infos[0][4][0]
-    except OSError:
-        return CheckResult("NO_RESPONSE", None, "no response")
+
+    target_ip = _resolve_ipv4_bound(host, timeout_s, iface)
+    if not target_ip:
+        return CheckResult("NO_RESPONSE", None, "dns failure")
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout_s)
     try:
         _apply_socket_interface_binding(sock, iface)
+        start = time.perf_counter()
         sock.connect((target_ip, port))
         return CheckResult("OPEN", (time.perf_counter() - start) * 1000.0, "")
     except ConnectionRefusedError:
@@ -119,7 +215,7 @@ def _query_dns_bound(
     bind_iface = iface.name != "default"
     if bind_iface and (not iface.connected or not iface.ipv4):
         return CheckResult("NO_RESPONSE", None, "adapter disconnected")
-    dns_server = dns_server_override.strip() or iface.dns_server or "1.1.1.1"
+    dns_server = dns_server_override.strip() or iface.dns_server or _detect_system_dns_fallback()
     txid, packet = _build_dns_query(hostname)
     start = time.perf_counter()
     truncated = False
@@ -179,6 +275,11 @@ def check_dns(
             dns_server_override=clean_server,
         )
 
+    with _INFLIGHT_DNS_LOCK:
+        if hostname in _INFLIGHT_OS_DNS:
+            return CheckResult("NO_RESPONSE", None, "dns failure")
+        _INFLIGHT_OS_DNS.add(hostname)
+
     box: dict[str, Any] = {"ok": False, "latency_ms": None}
     start = time.perf_counter()
 
@@ -189,6 +290,9 @@ def check_dns(
             box["latency_ms"] = (time.perf_counter() - start) * 1000.0
         except OSError:
             box["ok"] = False
+        finally:
+            with _INFLIGHT_DNS_LOCK:
+                _INFLIGHT_OS_DNS.discard(hostname)
 
     thread = threading.Thread(target=_resolve, daemon=True)
     thread.start()

@@ -116,8 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             args.log.parent.mkdir(parents=True, exist_ok=True)
             os.replace(legacy_log, args.log)
-        except OSError:
-            pass
+        except OSError as exc:
+            warnings.append(f"Could not migrate legacy {LOG_FILENAME} to {args.log}: {exc}")
     logger = OutageLogger(args.log, mode_fn=lambda: "VPN" if config.get("vpn_mode", False) else "Directa")
     logger.initialize()
     monitor_ref: list[ContinuityMonitor] = []

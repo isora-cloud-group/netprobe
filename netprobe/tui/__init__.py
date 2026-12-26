@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from netprobe.tui.app import KeyReader, handle_keypress, run_tui
+from netprobe.tui.textual_app import NetprobeApp
 from netprobe.tui.theme import (
     SPARK_BLOCKS,
     THEME_ACCENT,
@@ -23,6 +24,7 @@ from netprobe.tui.widgets import (
 
 __all__ = [
     "KeyReader",
+    "NetprobeApp",
     "SPARK_BLOCKS",
     "THEME_ACCENT",
     "THEME_BORDER",

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "1.3.0"
+VERSION = "1.4.0-beta.1"
 APP_NAME = "Network Continuity Probe"
 ORGANIZATION = "Isora Cloud Group"
 AUTHOR = "Sandra Gabriela Puerto Torres"
@@ -27,7 +27,7 @@ LOG_FILENAME = "outages.csv"
 MAX_LOG_BYTES = 5 * 1024 * 1024
 CSV_HEADERS = ["timestamp", "tz", "interface", "mode", "target", "protocol", "host", "port", "event", "duration_s"]
 FLASH_DURATION_S = 4.0
-BUNDLED_AUDIT_FILES = ("netprobe.py", "LICENSE", "requirements.txt", "README.md")
+BUNDLED_AUDIT_FILES = ("LICENSE", "requirements.txt", "README.md")
 
 LATENCY_WARN_MS = 100.0
 LATENCY_HIGH_MS = 250.0
@@ -665,17 +665,56 @@ class InterfaceContext:
 
 @dataclass
 class UIState:
-    """State for the interactive bottom command bar in the TUI."""
+    """Typed state for interactive TUI views, forms, scrolling, and notifications."""
 
-    mode: str = "normal"  # "normal", "add_host", "add_name", "remove", "interfaces"
+    mode: str = "normal"  # "normal", "add_host", "add_name", "edit_pick", "edit_site", "edit_ref", "edit_dns", "remove", "interfaces", "site_ifaces", "history", "history_open_error", "vpn_confirm", "reset_confirm", "credits", "compact_menu"
     buffer: str = ""
     pending_host: str = ""
     pending_port: int = 443
     message: str = ""
     message_style: str = "cyan"
+    message_until: float = 0.0
+    recovery_banner_until: float = 0.0
+    _was_outage: bool = False
     available_interfaces: list[NetworkInterface] = field(default_factory=list)
     iface_cursor: int = 0
     iface_selected: set[int] = field(default_factory=set)
     iface_preset: str | None = None
+    iface_alerts: dict[str, bool] = field(default_factory=dict)
+    add_cursor: int = 0
+    add_host: str = ""
+    add_host_pos: int = 0
+    add_port: str = "443"
+    add_port_pos: int = 3
+    add_name: str = ""
+    add_name_pos: int = 0
+    add_method: str = "tcp"
+    add_target_type: str = "service"
+    add_mute: bool = True
+    add_interfaces: list[str] = field(default_factory=list)
+    add_iface_choices: list[str] = field(default_factory=list)
+    add_error: str = ""
+    edit_index: int = 0
+    edit_items: list[tuple[str, int, str]] = field(default_factory=list)
+    edit_pick_cursor: int = 0
+    dns_cursor: int = 0
+    dns_enabled: bool = True
+    dns_domain: str = "google.com"
+    dns_domain_pos: int = 10
+    dns_server: str = ""
+    dns_server_pos: int = 0
+    site_ifaces_choices: list[str] = field(default_factory=list)
+    site_ifaces_cursor: int = 0
+    site_ifaces_return_mode: str = "add_host"
+    history_rows: list[dict[str, str]] = field(default_factory=list)
+    history_offset: int = 0
+    history_clear_confirm: bool = False
+    history_path: str = ""
+    history_stat: tuple[int, int, int] | None = None
+    open_err_msg: str = ""
+    open_err_path: str = ""
+    dash_scroll: int = 0
+    dash_max_scroll: int = 0
+    dash_page_size: int = 10
 
 
