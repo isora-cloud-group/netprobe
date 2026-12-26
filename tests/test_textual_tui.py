@@ -187,7 +187,7 @@ def test_site_only_outage_emits_site_down_continuity_pulse(tmp_path: Path) -> No
 
 def test_textual_dashboard_mouse_and_compact_mode(tmp_path: Path) -> None:
     async def _run() -> None:
-        mon, _audio = _make_monitor(tmp_path)
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
         mon.run_cycle()
         app = NetprobeApp(mon, auto_start_worker=False)
         async with app.run_test(size=(120, 36)) as pilot:
@@ -252,7 +252,7 @@ def test_textual_dashboard_mouse_and_compact_mode(tmp_path: Path) -> None:
 
 def test_textual_history_sort_live_reload_and_archive(tmp_path: Path) -> None:
     async def _run() -> None:
-        mon, _audio = _make_monitor(tmp_path)
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
         mon.logger.record("OK 12 ms", "Google", "", interface="Ethernet 2", mode="Directa", protocol="TCP", host="8.8.8.8", port="443")
         mon.logger.record("FAIL (no response)", "Alpha", "", interface="Ethernet 2", mode="VPN", protocol="TCP", host="1.1.1.1", port="443")
 
@@ -301,7 +301,7 @@ def test_textual_history_sort_live_reload_and_archive(tmp_path: Path) -> None:
 
 def test_textual_host_form_strict_space_vs_enter(tmp_path: Path) -> None:
     async def _run() -> None:
-        mon, _audio = _make_monitor(tmp_path)
+        mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
         app = NetprobeApp(mon, auto_start_worker=False)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.click("#hk-t")
