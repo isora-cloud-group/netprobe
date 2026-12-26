@@ -293,6 +293,44 @@ def _ps_quote(value: str) -> str:
     return value.replace("'", "''")
 
 
+_EMBED_BOOTSTRAP_CODE = (
+    "import os,runpy,sys; "
+    "[sys.path.insert(0,p) for p in reversed(os.environ.get('PYTHONPATH','').split(os.pathsep)) "
+    "if p and p not in sys.path]; "
+    "sys.argv=['netprobe',*sys.argv[1:]]; "
+    "runpy.run_module('netprobe',run_name='__main__',alter_sys=True)"
+)
+
+
+def _is_embeddable_python(py_exe: str | Path, base_dir: Path) -> bool:
+    """Return True when launching from an unmodified Python Embeddable layout."""
+    if (base_dir / "site-packages").is_dir():
+        return True
+    py_dir = Path(py_exe).resolve().parent
+    return any(py_dir.glob("python*._pth"))
+
+
+def _build_pythonpath_env(base_dir: Path, env: dict[str, str]) -> dict[str, str]:
+    """Prepend base_dir and (if present) base_dir/site-packages to PYTHONPATH."""
+    bdir = base_dir.resolve()
+    entries = [str(bdir)]
+    sp = bdir / "site-packages"
+    if sp.is_dir():
+        entries.append(str(sp))
+    prev = env.get("PYTHONPATH", "")
+    if prev:
+        entries.append(prev)
+    env["PYTHONPATH"] = os.pathsep.join(entries)
+    return env
+
+
+def _build_python_module_cmd(py_exe: str, base_dir: Path, extra_args: list[str]) -> list[str]:
+    """Build a python invocation that respects PYTHONPATH even under python3xx._pth."""
+    if _is_embeddable_python(py_exe, base_dir):
+        return [py_exe, "-c", _EMBED_BOOTSTRAP_CODE, *extra_args]
+    return [py_exe, "-m", "netprobe", *extra_args]
+
+
 def _resolve_console_attach_command(base_dir: Path) -> tuple[list[str], str]:
     """Return (argv, shell_command_str) for launching interactive `netprobe --attach-alert`."""
     bdir = base_dir.resolve()
@@ -305,6 +343,11 @@ def _resolve_console_attach_command(base_dir: Path) -> tuple[list[str], str]:
         if venv_py.is_file():
             py_exe = str(venv_py)
             return [py_exe, "-m", "netprobe", "--attach-alert"], f"& '{_ps_quote(py_exe)}' -m netprobe --attach-alert"
+        runtime_py = bdir / "runtime" / "python.exe"
+        if runtime_py.is_file():
+            py_exe = str(runtime_py)
+            argv = _build_python_module_cmd(py_exe, bdir, ["--attach-alert"])
+            return argv, f"& '{_ps_quote(py_exe)}' -m netprobe --attach-alert"
         bin_cmd = bdir / "bin" / "netprobe.cmd"
         if bin_cmd.is_file():
             cmd_path = str(bin_cmd)
@@ -318,7 +361,8 @@ def _resolve_console_attach_command(base_dir: Path) -> tuple[list[str], str]:
             if console_py.is_file():
                 py_path = console_py
         py_exe = str(py_path)
-        return [py_exe, "-m", "netprobe", "--attach-alert"], f"& '{_ps_quote(py_exe)}' -m netprobe --attach-alert"
+        argv = _build_python_module_cmd(py_exe, bdir, ["--attach-alert"])
+        return argv, f"& '{_ps_quote(py_exe)}' -m netprobe --attach-alert"
 
     if getattr(sys, "frozen", False):
         exe = str(Path(sys.executable).resolve())
@@ -347,8 +391,7 @@ def launch_fullscreen_attach_terminal(base_dir: Path | None = None, log_path: Pa
     if os.name == "nt":
         env = os.environ.copy()
         if not getattr(sys, "frozen", False):
-            prev_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = f"{bdir}{os.pathsep}{prev_pp}" if prev_pp else str(bdir)
+            _build_pythonpath_env(bdir, env)
 
         wt = shutil.which("wt.exe")
         if wt:
@@ -420,9 +463,17 @@ def launch_fullscreen_attach_terminal(base_dir: Path | None = None, log_path: Pa
     return False
 
 
-def _choose_windows_pythonw() -> str:
+def _choose_windows_pythonw(base_dir: Path | None = None) -> str:
     if getattr(sys, "frozen", False):
         return sys.executable
+    if base_dir is not None:
+        rt_dir = base_dir.resolve() / "runtime"
+        rt_pw = rt_dir / "pythonw.exe"
+        if rt_pw.is_file():
+            return str(rt_pw)
+        rt_py = rt_dir / "python.exe"
+        if rt_py.is_file():
+            return str(rt_py)
     py = Path(sys.executable)
     pw = py.with_name("pythonw.exe")
     return str(pw if pw.is_file() else py)
@@ -451,12 +502,12 @@ def spawn_detached_daemon(
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--daemon"]
     else:
-        cmd = [_choose_windows_pythonw() if os.name == "nt" else sys.executable, "-m", "netprobe", "--daemon"]
+        py_exe = _choose_windows_pythonw(bdir) if os.name == "nt" else sys.executable
+        cmd = _build_python_module_cmd(py_exe, bdir, ["--daemon"])
 
     env = os.environ.copy()
     if not getattr(sys, "frozen", False):
-        prev_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{bdir}{os.pathsep}{prev_pp}" if prev_pp else str(bdir)
+        _build_pythonpath_env(bdir, env)
 
     log_start_pos = dlog.stat().st_size if dlog.is_file() else 0
     with open(dlog, "a", encoding="utf-8") as log_fh:

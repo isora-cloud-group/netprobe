@@ -1,100 +1,196 @@
-name: Release Binaries
+name: Release Windows Installer
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 1.8.0); defaults to pyproject.toml"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
+env:
+  PYTHON_MINOR: "3.13"
+
 jobs:
-  build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            artifact_name: netprobe
-            binary_path: dist/netprobe.exe
-            is_windows: true
-          - os: ubuntu-22.04
-            artifact_name: netprobe-ubuntu-amd64
-            binary_path: dist/netprobe-ubuntu-amd64
-            is_windows: false
+  build-windows-installer:
+    name: Build Netprobe-Setup.exe (Windows x64)
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          enable-cache: true
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest pyinstaller
-
-      - name: Run automated tests
-        run: pytest -v
-
-      - name: Generate Windows PE version resource
-        if: matrix.is_windows
-        run: python -m netprobe --emit-version-info version_info.txt
-
-      - name: Build auditable single-file executable (Windows)
-        if: matrix.is_windows
-        run: >
-          pyinstaller --noconfirm --onefile --noupx --console
-          --name ${{ matrix.artifact_name }}
-          --version-file version_info.txt
-          --add-data "netprobe:netprobe"
-          --add-data "LICENSE:."
-          --add-data "requirements.txt:."
-          --add-data "README.md:."
-          netprobe/__main__.py
-
-      - name: Build auditable single-file executable (Ubuntu)
-        if: ${{ !matrix.is_windows }}
-        run: >
-          pyinstaller --noconfirm --onefile --noupx --console
-          --name ${{ matrix.artifact_name }}
-          --add-data "netprobe:netprobe"
-          --add-data "LICENSE:."
-          --add-data "requirements.txt:."
-          --add-data "README.md:."
-          netprobe/__main__.py
-
-      - name: Smoke-test binary (Windows)
-        if: matrix.is_windows
+      - name: Resolve version
+        id: ver
         shell: pwsh
         run: |
-          .\dist\netprobe.exe --version
-          .\dist\netprobe.exe --audit
-          .\dist\netprobe.exe --decompile "$env:RUNNER_TEMP\netprobe_audit"
-          .\dist\netprobe.exe --once --config "$env:RUNNER_TEMP\config.json" --log "$env:RUNNER_TEMP\outages.csv"
+          $inputVer = "${{ inputs.version }}".Trim()
+          if ($inputVer) {
+            $version = $inputVer.TrimStart('v')
+          } else {
+            $toml = Get-Content -Raw -Path "pyproject.toml"
+            if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $version = $matches[1]
+            } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
+              $version = "${{ github.ref_name }}".TrimStart('v')
+            } else {
+              throw "Could not determine project version from pyproject.toml or tag."
+            }
+          }
+          Write-Host "Resolved version: $version"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Smoke-test binary (Ubuntu)
-        if: ${{ !matrix.is_windows }}
+      - name: Run automated test suite
+        shell: pwsh
+        run: uv run --with pytest pytest -v
+
+      - name: Download official unmodified Python Embeddable runtime
+        shell: pwsh
         run: |
-          chmod +x ${{ matrix.binary_path }}
-          ./${{ matrix.binary_path }} --version
-          ./${{ matrix.binary_path }} --audit
-          ./${{ matrix.binary_path }} --decompile "$RUNNER_TEMP/netprobe_audit"
-          ./${{ matrix.binary_path }} --once --config "$RUNNER_TEMP/config.json" --log "$RUNNER_TEMP/outages.csv"
+          $ErrorActionPreference = "Stop"
+          $minor = $env:PYTHON_MINOR
+          $staging = Join-Path $PWD "dist\staging"
+          $runtimeDir = Join-Path $staging "runtime"
+          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
 
-      - name: Upload artifact
+          Write-Host "Querying https://www.python.org/ftp/python/ for latest $minor.x..."
+          $index = (Invoke-WebRequest -Uri "https://www.python.org/ftp/python/" -UseBasicParsing).Content
+          $pattern = [regex]::Escape($minor) + '\.(\d+)/'
+          $patches = [regex]::Matches($index, $pattern) |
+            ForEach-Object { [int]$_.Groups[1].Value } |
+            Sort-Object -Descending -Unique
+
+          $selectedUrl = $null
+          $selectedVer = $null
+          foreach ($patch in $patches) {
+            $candVer = "$minor.$patch"
+            $candUrl = "https://www.python.org/ftp/python/$candVer/python-$candVer-embed-amd64.zip"
+            try {
+              $head = Invoke-WebRequest -Uri $candUrl -Method Head -UseBasicParsing -ErrorAction Stop
+              if ($head.StatusCode -eq 200) {
+                $selectedVer = $candVer
+                $selectedUrl = $candUrl
+                break
+              }
+            } catch {
+              continue
+            }
+          }
+          if (-not $selectedUrl) {
+            throw "No official Windows embeddable package found for Python $minor.x."
+          }
+
+          $zipPath = Join-Path $PWD "dist\python-$selectedVer-embed-amd64.zip"
+          Write-Host "Downloading $selectedUrl ..."
+          Invoke-WebRequest -Uri $selectedUrl -OutFile $zipPath -UseBasicParsing
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Embeddable ZIP SHA-256: $zipHash"
+
+          # Extract without modifying python3xx._pth or any file inside runtime/
+          Expand-Archive -Path $zipPath -DestinationPath $runtimeDir -Force
+          $pyExe = Join-Path $runtimeDir "python.exe"
+          if (-not (Test-Path $pyExe)) {
+            throw "Extracted runtime is missing python.exe."
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $pyExe
+          Write-Host "python.exe signature status: $($sig.Status) | signer: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") {
+            throw "Embedded python.exe Authenticode signature verification failed: $($sig.Status)"
+          }
+
+      - name: Install exact dependencies from uv.lock into site-packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $staging = Join-Path $PWD "dist\staging"
+          $sitePackages = Join-Path $staging "site-packages"
+          New-Item -ItemType Directory -Force -Path $sitePackages | Out-Null
+
+          $reqLock = Join-Path $PWD "dist\requirements-lock.txt"
+          uv export --frozen --no-dev --no-emit-project -o $reqLock
+          uv pip install `
+            --python-version $env:PYTHON_MINOR `
+            --python-platform x86_64-pc-windows-msvc `
+            --target $sitePackages `
+            -r $reqLock
+
+      - name: Stage application source and launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $staging = Join-Path $PWD "dist\staging"
+          $binDir = Join-Path $staging "bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          Copy-Item -Path "netprobe" -Destination (Join-Path $staging "netprobe") -Recurse -Force
+          Get-ChildItem -Path (Join-Path $staging "netprobe") -Recurse -Directory -Filter "__pycache__" |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item -Path "packaging\netprobe.cmd" -Destination (Join-Path $binDir "netprobe.cmd") -Force
+          Copy-Item -Path "LICENSE", "README.md", "requirements.txt" -Destination $staging -Force
+
+      - name: Smoke-test staged launcher (unmodified runtime)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $launcher = Join-Path $PWD "dist\staging\bin\netprobe.cmd"
+          & $launcher --version
+          & $launcher --audit
+          & $launcher --once --config "$env:RUNNER_TEMP\config.json" --log "$env:RUNNER_TEMP\outages.csv"
+
+      - name: Compile Inno Setup installer (Netprobe-Setup.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              Write-Host "Installing Inno Setup via Chocolatey..."
+              choco install innosetup -y --no-progress | Out-Host
+              $iscc = $defaultPath
+            }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe could not be located."
+          }
+
+          $ver = "${{ steps.ver.outputs.version }}"
+          & $iscc "/DAppVersion=$ver" "/DStagingDir=..\dist\staging" "packaging\installer.iss"
+
+          $setupExe = Join-Path $PWD "dist\Netprobe-Setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer not found at $setupExe"
+          }
+          $hash = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Netprobe-Setup.exe" | Out-File -FilePath "$setupExe.sha256" -Encoding ascii -NoNewline
+          Write-Host "Netprobe-Setup.exe SHA-256: $hash"
+
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.binary_path }}
+          name: Netprobe-Setup-windows-x64
+          path: |
+            dist/Netprobe-Setup.exe
+            dist/Netprobe-Setup.exe.sha256
 
-      - name: Attach binary to GitHub Release
-        if: github.event_name == 'release'
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.binary_path }}
+          generate_release_notes: true
+          files: |
+            dist/Netprobe-Setup.exe
+            dist/Netprobe-Setup.exe.sha256
