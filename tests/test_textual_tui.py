@@ -1861,7 +1861,8 @@ def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
         modify_path=False,
         now_fn=lambda: fixed_dt,
     )
-    assert Path(res2["backup_dir"]).name == "v1.6.0"
+    from netprobe.models import VERSION
+    assert Path(res2["backup_dir"]).name == f"v{VERSION}"
     res3 = install_netprobe(
         source_dir=src_dir,
         install_dir=inst_dir,
@@ -1870,7 +1871,7 @@ def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
         modify_path=False,
         now_fn=lambda: fixed_dt,
     )
-    assert Path(res3["backup_dir"]).name == "v1.6.0_20261226_103000"
+    assert Path(res3["backup_dir"]).name == f"v{VERSION}_20261226_103000"
 
     # Clean uninstall removes program files & launcher but strictly preserves data/
     u_res = uninstall_netprobe(install_dir=inst_dir, home=tmp_path, modify_path=False)
@@ -1921,3 +1922,31 @@ def test_cli_install_status_flag(capsys: Any) -> None:
     assert rc == 0
     out = capsys.readouterr().out
     assert "mode:" in out and "install_dir:" in out and "data_dir:" in out
+
+
+def test_legacy_runtime_data_migration_to_data_dir(tmp_path: Path) -> None:
+    from netprobe.core.installer import migrate_legacy_runtime_data
+
+    base = tmp_path / "portable_root"
+    base.mkdir()
+    (base / "config.json").write_text('{"language":"es"}', encoding="utf-8")
+    (base / ".netprobe.key").write_text("secret-key", encoding="utf-8")
+    (base / "logs").mkdir()
+    (base / "logs" / "outages.csv").write_text("header\nrow1\n", encoding="utf-8")
+    (base / "logs" / "connections_history.jsonl").write_text('{"event":"OK"}\n', encoding="utf-8")
+
+    data_dir = base / "data"
+    warns = migrate_legacy_runtime_data(base, data_dir)
+    assert warns == []
+    assert not (base / "config.json").exists()
+    assert not (base / ".netprobe.key").exists()
+    assert not (base / "logs").exists()
+    assert (data_dir / "config.json").read_text(encoding="utf-8") == '{"language":"es"}'
+    assert (data_dir / ".netprobe.key").read_text(encoding="utf-8") == "secret-key"
+    assert (data_dir / "logs" / "outages.csv").read_text(encoding="utf-8") == "header\nrow1\n"
+    assert (data_dir / "logs" / "connections_history.jsonl").read_text(encoding="utf-8") == '{"event":"OK"}\n'
+
+    # Must not overwrite newer files already present in data/
+    (base / "config.json").write_text('{"language":"en"}', encoding="utf-8")
+    migrate_legacy_runtime_data(base, data_dir)
+    assert (data_dir / "config.json").read_text(encoding="utf-8") == '{"language":"es"}'

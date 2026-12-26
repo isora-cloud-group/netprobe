@@ -14,6 +14,7 @@ from netprobe.core.installer import (
     get_data_dir,
     get_install_status,
     install_netprobe,
+    migrate_legacy_runtime_data,
     uninstall_netprobe,
 )
 from netprobe.core.logging_csv import OutageLogger, load_config, save_config
@@ -36,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point for netprobe."""
     base = get_base_dir()
     data_dir = get_data_dir(base)
+    mig_warnings = migrate_legacy_runtime_data(base, data_dir)
     parser = argparse.ArgumentParser(description=f"{APP_NAME} - Network continuity multimeter")
     parser.add_argument("--config", type=Path, default=data_dir / CONFIG_FILENAME, help="Path to config.json")
     parser.add_argument("--log", type=Path, default=data_dir / LOG_DIR / LOG_FILENAME, help="Path to logs/outages.csv")
@@ -174,10 +176,12 @@ def main(argv: list[str] | None = None) -> int:
         return _print_interfaces_table(cli_lang)
 
     config, warnings = load_config(args.config)
+    if mig_warnings:
+        warnings = mig_warnings + warnings
     if args.interfaces is not None:
         config["interfaces"] = [s.strip() for s in args.interfaces.split(",") if s.strip()]
     legacy_log = base / LOG_FILENAME
-    if args.log == base / LOG_DIR / LOG_FILENAME and not args.log.exists() and legacy_log.exists():
+    if args.log == data_dir / LOG_DIR / LOG_FILENAME and not args.log.exists() and legacy_log.exists():
         try:
             args.log.parent.mkdir(parents=True, exist_ok=True)
             os.replace(legacy_log, args.log)
