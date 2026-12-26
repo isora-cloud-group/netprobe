@@ -17,6 +17,8 @@ from rich.text import Text
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.interfaces import discover_network_interfaces
 from netprobe.models import (
+    ISORA_URL,
+    ORGANIZATION,
     VERSION,
     TargetState,
     UIState,
@@ -1003,7 +1005,9 @@ def render_shell(
 
     footer_line = Text(justify="center", no_wrap=True, overflow="ellipsis")
     if width >= 88:
-        footer_line.append("© 2026 Sandra Puerto · Apache-2.0", style=THEME_MUTED)
+        footer_line.append("© 2026 Sandra Puerto · ", style=THEME_MUTED)
+        footer_line.append(ORGANIZATION, style=f"{THEME_ACCENT} link {ISORA_URL}")
+        footer_line.append(" · Apache-2.0", style=THEME_MUTED)
         footer_line.append("  |  ", style=THEME_BORDER)
         footer_line.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
         footer_line.append(" · ", style=THEME_MUTED)

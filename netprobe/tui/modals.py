@@ -22,6 +22,7 @@ from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.remote import generate_bearer_token
 from netprobe.models import (
     AUTHOR,
+    ISORA_URL,
     LICENSE_ID,
     ORGANIZATION,
     NetworkInterface,
@@ -852,7 +853,9 @@ class CreditsModal(ModalNavMixin[str | None]):
             yield Static(title, classes="modal-title")
             yield Static(f"{arch_lbl}: {AUTHOR}", classes="credits-line")
             yield Static(f"{impl_lbl}: Google Antigravity", classes="credits-muted")
-            yield Static(f"{ORGANIZATION}", classes="credits-muted")
+            org_link = Text(justify="center", no_wrap=True)
+            org_link.append(ORGANIZATION, style=f"link {ISORA_URL} {THEME_ACCENT}")
+            yield Static(org_link, classes="credits-line")
             links = Text(justify="center", no_wrap=True)
             links.append("Website", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
             links.append("  |  ", style=THEME_MUTED)

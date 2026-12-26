@@ -27,6 +27,7 @@ from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.installer import get_install_status
 from netprobe.models import (
     AUTHOR,
+    ISORA_URL,
     LANGUAGE_LABELS,
     LICENSE_ID,
     ORGANIZATION,
@@ -401,11 +402,14 @@ class NetprobeApp(App[None]):
     def _footer_renderable(self, lang: str, width: int) -> Text:
         footer_line = Text(justify="center", no_wrap=True, overflow="ellipsis")
         if width >= 88:
-            footer_line.append(f"© 2026 Sandra Puerto · {LICENSE_ID}", style=theme_color("muted"))
-            footer_line.append("  |  ", style=theme_color("border"))
-            footer_line.append("Website", style=f"{theme_color("accent")} link {_URL_WEB}")
+            footer_line.append("© 2026 Sandra Puerto", style=theme_color("muted"))
             footer_line.append(" · ", style=theme_color("muted"))
-            footer_line.append("LinkedIn", style=f"{theme_color("accent")} link {_URL_LINKEDIN}")
+            footer_line.append(ORGANIZATION, style=f"{theme_color('accent')} link {ISORA_URL}")
+            footer_line.append(f" · {LICENSE_ID}", style=theme_color("muted"))
+            footer_line.append("  |  ", style=theme_color("border"))
+            footer_line.append("Website", style=f"{theme_color('accent')} link {_URL_WEB}")
+            footer_line.append(" · ", style=theme_color("muted"))
+            footer_line.append("LinkedIn", style=f"{theme_color('accent')} link {_URL_LINKEDIN}")
         elif width >= 50:
             footer_line.append("© 2026 Sandra Puerto", style=theme_color("muted"))
             footer_line.append("  |  ", style=theme_color("border"))

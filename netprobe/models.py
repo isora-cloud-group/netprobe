@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "1.8.11"
+VERSION = "1.8.12"
 APP_NAME = "Network Continuity Probe"
 ORGANIZATION = "Isora Cloud Group"
+ISORA_URL = "https://isora.com.co"
 AUTHOR = "Sandra Gabriela Puerto Torres"
 LICENSE_ID = "Apache-2.0"
 

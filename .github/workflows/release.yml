@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional version override (e.g. 1.8.0); defaults to pyproject.toml"
+        description: "Optional version override (e.g. 1.8.12); defaults to pyproject.toml"
         required: false
         type: string
 
@@ -163,7 +163,7 @@ jobs:
           & $launcher --audit
           & $launcher --once --config "$env:RUNNER_TEMP\config.json" --log "$env:RUNNER_TEMP\outages.csv"
 
-      - name: Build portable ZIP and Inno Setup installer (Netprobe-Setup.exe)
+      - name: Build portable ZIP and WiX MSI installer (Netprobe-Setup.msi)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -178,32 +178,27 @@ jobs:
           $zipHash = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$zipHash  Netprobe-v$ver-win64-portable.zip" | Out-File -FilePath "$portableZip.sha256" -Encoding ascii -NoNewline
 
-          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) {
-            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-            if (Test-Path $defaultPath) {
-              $iscc = $defaultPath
-            } else {
-              Write-Host "Installing Inno Setup via Chocolatey..."
-              choco install innosetup -y --no-progress | Out-Host
-              $iscc = $defaultPath
-            }
-          }
-          if (-not (Test-Path $iscc)) {
-            throw "ISCC.exe could not be located."
-          }
+          dotnet tool install --global wix --version 5.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix extension add -g WixToolset.UI.wixext/5.0.2
 
-          & $iscc "/DAppVersion=$ver" "/DStagingDir=..\dist\staging" "packaging\installer.iss"
+          $setupMsi = Join-Path $PWD "dist\Netprobe-Setup.msi"
+          wix build "packaging\netprobe.wxs" `
+            -b packaging `
+            -ext WixToolset.UI.wixext `
+            -arch x64 `
+            -d "AppVersion=$ver" `
+            -d "StagingDir=$staging" `
+            -o $setupMsi
 
-          $setupExe = Join-Path $PWD "dist\Netprobe-Setup.exe"
-          if (-not (Test-Path $setupExe)) {
-            throw "Expected installer not found at $setupExe"
+          if (-not (Test-Path $setupMsi)) {
+            throw "Expected MSI installer not found at $setupMsi"
           }
-          $hash = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  Netprobe-Setup.exe" | Out-File -FilePath "$setupExe.sha256" -Encoding ascii -NoNewline
-          Write-Host "Netprobe-Setup.exe SHA-256: $hash"
+          $hash = (Get-FileHash -Path $setupMsi -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Netprobe-Setup.msi" | Out-File -FilePath "$setupMsi.sha256" -Encoding ascii -NoNewline
+          Write-Host "Netprobe-Setup.msi SHA-256: $hash"
 
-      - name: Scan Netprobe-Setup.exe & Portable ZIP on VirusTotal (API v3)
+      - name: Scan Netprobe-Setup.msi & Portable ZIP on VirusTotal (API v3)
         id: vt
         if: github.ref == 'refs/heads/main'
         shell: pwsh
@@ -212,17 +207,17 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $ver = "${{ needs.ci-test.outputs.version }}"
-          $setupExe = Join-Path $PWD "dist\Netprobe-Setup.exe"
-          $setupHash = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupMsi = Join-Path $PWD "dist\Netprobe-Setup.msi"
+          $setupHash = (Get-FileHash -Path $setupMsi -Algorithm SHA256).Hash.ToLowerInvariant()
           $zipPath = Join-Path $PWD "dist\Netprobe-v$ver-win64-portable.zip"
           $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $vtReportUrl = "https://www.virustotal.com/gui/file/$setupHash"
           $vtZipUrl = "https://www.virustotal.com/gui/file/$zipHash"
 
           function Submit-VirusTotalFile([string]$FilePath, [string]$Label) {
-            $summary = "Pending (configure VT_API_KEY repository secret to enable automated scanning)"
+            $vtSummary = "Pending (configure VT_API_KEY repository secret to enable automated scanning)"
             if (-not $env:VT_API_KEY) {
-              return $summary
+              return $vtSummary
             }
             try {
               $sizeBytes = (Get-Item $FilePath).Length
@@ -277,15 +272,15 @@ jobs:
             Write-Warning "VT_API_KEY secret is not configured. Skipping VirusTotal upload and continuing release."
           }
 
-          $vtSetupSummary = Submit-VirusTotalFile -FilePath $setupExe -Label "Netprobe-Setup.exe"
+          $vtSetupSummary = Submit-VirusTotalFile -FilePath $setupMsi -Label "Netprobe-Setup.msi"
           if ($env:VT_API_KEY) { Start-Sleep -Seconds 16 }
           $vtZipSummary = Submit-VirusTotalFile -FilePath $zipPath -Label "Portable ZIP"
 
           $bodyLines = @(
             "### Security Verification"
-            "- **Netprobe-Setup.exe SHA-256:** ``$setupHash``"
-            "- **VirusTotal Report (Netprobe-Setup.exe):** $vtReportUrl"
-            "- **VirusTotal Status (Netprobe-Setup.exe):** $vtSetupSummary"
+            "- **Netprobe-Setup.msi SHA-256:** ``$setupHash``"
+            "- **VirusTotal Report (Netprobe-Setup.msi):** $vtReportUrl"
+            "- **VirusTotal Status (Netprobe-Setup.msi):** $vtSetupSummary"
             "- **Netprobe-v$ver-win64-portable.zip SHA-256:** ``$zipHash``"
             "- **VirusTotal Report (Portable ZIP):** $vtZipUrl"
             "- **VirusTotal Status (Portable ZIP):** $vtZipSummary"
@@ -299,8 +294,8 @@ jobs:
         with:
           name: Netprobe-v${{ needs.ci-test.outputs.version }}-windows-x64
           path: |
-            dist/Netprobe-Setup.exe
-            dist/Netprobe-Setup.exe.sha256
+            dist/Netprobe-Setup.msi
+            dist/Netprobe-Setup.msi.sha256
             dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip
             dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip.sha256
 
@@ -313,7 +308,7 @@ jobs:
           body_path: dist/release_body.md
           generate_release_notes: true
           files: |
-            dist/Netprobe-Setup.exe
-            dist/Netprobe-Setup.exe.sha256
+            dist/Netprobe-Setup.msi
+            dist/Netprobe-Setup.msi.sha256
             dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip
             dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip.sha256

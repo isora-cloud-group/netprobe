@@ -772,6 +772,18 @@ def test_textual_credits_modal_links_and_default_focus_on_back(tmp_path: Path) -
             assert "Website  |  LinkedIn" in rendered
             assert "https://sandrapuerto.com" not in rendered
             assert "© 2026 Sandra Gabriela Puerto Torres | Apache-2.0" in rendered
+            assert "Isora Cloud Group" in rendered
+            org_links = [
+                w.content for w in modal.query(".credits-line")
+                if hasattr(w.content, "spans") and any("https://isora.com.co" in str(sp.style) for sp in w.content.spans)
+            ]
+            assert len(org_links) == 1
+
+            footer_txt = app._footer_renderable("es", 120)
+            assert "© 2026 Sandra Puerto" in footer_txt.plain
+            assert "Sandra Gabriela Puerto Torres" not in footer_txt.plain
+            assert any("https://isora.com.co" in str(sp.style) for sp in footer_txt.spans)
+            assert any("https://sandrapuerto.com" in str(sp.style) for sp in footer_txt.spans)
 
             # Enter closes without resetting
             await pilot.press("enter")
@@ -3178,7 +3190,8 @@ def test_embeddable_runtime_daemon_resolution_and_pythonpath(tmp_path: Path) -> 
 def test_v1_8_packaging_files_and_workflow_structure() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     launcher = repo_root / "packaging" / "netprobe.cmd"
-    iss = repo_root / "packaging" / "installer.iss"
+    wxs = repo_root / "packaging" / "netprobe.wxs"
+    legacy_iss = repo_root / "packaging" / "installer.iss"
     wf = repo_root / ".github" / "workflows" / "release.yml"
     gitignore = repo_root / ".gitignore"
 
@@ -3190,21 +3203,15 @@ def test_v1_8_packaging_files_and_workflow_structure() -> None:
     assert "runpy.run_module('netprobe'" in launcher_txt
     assert "> " not in launcher_txt  # never redirect/write files into runtime/
 
-    assert iss.is_file()
-    iss_txt = iss.read_text(encoding="utf-8")
-    assert "AppName=Netprobe" in iss_txt
-    assert "AppPublisher=Sandra Puerto" in iss_txt
-    assert "VersionInfoCompany=Sandra Puerto" in iss_txt
-    assert "DisableDirPage=no" in iss_txt
-    assert "PrivilegesRequired=lowest" in iss_txt
-    assert "PrivilegesRequiredOverridesAllowed=dialog" in iss_txt
-    assert "OutputBaseFilename=Netprobe-Setup" in iss_txt
-    assert "RegWriteExpandStringValue" in iss_txt
-    assert 'Name: "{app}\\data"' not in iss_txt
-    import re
-
-    code_section = iss_txt.split("[Code]", 1)[1].lower()
-    assert len(re.findall(r"\bbegin\b", code_section)) == len(re.findall(r"\bend\b", code_section))
+    assert not legacy_iss.exists()
+    assert wxs.is_file()
+    wxs_txt = wxs.read_text(encoding="utf-8")
+    assert 'Name="Netprobe"' in wxs_txt
+    assert 'Manufacturer="Sandra Puerto"' in wxs_txt
+    assert 'Scope="perUserOrMachine"' in wxs_txt
+    assert 'Id="WixUI_Advanced"' in wxs_txt
+    assert 'Id="WixUILicenseRtf" Value="license.rtf"' in wxs_txt
+    assert 'Name="PATH"' in wxs_txt
 
     assert wf.is_file()
     wf_txt = wf.read_text(encoding="utf-8")
@@ -3213,8 +3220,8 @@ def test_v1_8_packaging_files_and_workflow_structure() -> None:
     assert "embed-amd64.zip" in wf_txt
     assert "uv.lock" in wf_txt
     assert "uv export --frozen" in wf_txt
-    assert "Netprobe-Setup.exe" in wf_txt
-    assert "Netprobe-Setup.exe.sha256" in wf_txt
+    assert "Netprobe-Setup.msi" in wf_txt
+    assert "Netprobe-Setup.msi.sha256" in wf_txt
     assert "VT_API_KEY" in wf_txt
     assert "virustotal.com/api/v3/files" in wf_txt
     assert "generate_release_notes: true" in wf_txt
