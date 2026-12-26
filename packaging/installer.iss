@@ -3,7 +3,7 @@
 ; Licensed under the Apache License, Version 2.0
 
 #ifndef AppVersion
-  #define AppVersion "1.8.6"
+  #define AppVersion "1.8.7"
 #endif
 
 #ifndef StagingDir
@@ -36,7 +36,15 @@ WizardStyle=modern
 ChangesEnvironment=yes
 CloseApplications=yes
 UninstallDisplayName=Netprobe {#AppVersion}
-UninstallDisplayIcon={app}\runtime\python.exe
+UninstallDisplayIcon={app}\netprobe.ico
+SetupIconFile=netprobe.ico
+VersionInfoCompany=Isora Cloud Group
+VersionInfoProductName=Netprobe
+VersionInfoCopyright=Copyright (C) 2026 Sandra Gabriela Puerto Torres
+
+[Messages]
+BeveledLabel=Isora Cloud Group
+SetupWindowTitle=Netprobe · Isora Cloud Group
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -55,9 +63,10 @@ Source: "{#StagingDir}\bin\netprobe.cmd"; DestDir: "{app}\bin"; Flags: ignorever
 Source: "{#StagingDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StagingDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StagingDir}\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "netprobe.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Netprobe"; Filename: "{app}\bin\netprobe.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\runtime\python.exe"
+Name: "{autoprograms}\Netprobe"; Filename: "{app}\bin\netprobe.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\netprobe.ico"
 
 [UninstallDelete]
 ; Never delete {app}\data (preserves config.json, .netprobe.key, and logs/)
