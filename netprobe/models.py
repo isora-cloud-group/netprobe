@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 APP_NAME = "Network Continuity Probe"
 ORGANIZATION = "Isora Cloud Group"
 AUTHOR = "Sandra Gabriela Puerto Torres"
@@ -263,6 +263,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "hk_d": "Delete Target",
         "hk_v": "Visual Alert",
         "hk_c": "Credits",
+        "hk_g": "Background",
         "hk_n": "Install",
         "hk_x": "Reset",
         "hk_q": "Quit",
@@ -357,6 +358,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "credits_install_info": "Mode: Installed · {path} · PATH: {path_st}",
         "path_registered": "Registered",
         "path_not_registered": "Not registered",
+        "tip_g": "Keep monitoring running in the background and close the UI",
+        "bg_confirm_title": "Run in Background",
+        "bg_confirm_body": "Do you want to keep Netprobe running in the background? The interface will close, but monitoring will stay active and reopen in full screen if an outage occurs.",
+        "bg_btn_confirm": "Run in Background",
+        "bg_daemon_failed": "Could not start background daemon: {detail}",
+        "daemon_quit_title": "Exit Netprobe",
+        "daemon_quit_body": "Netprobe is connected to the background monitoring daemon. What would you like to do?",
+        "daemon_quit_bg": "Return to background",
+        "daemon_quit_stop": "Stop monitoring and exit",
+        "daemon_stopped_msg": "Netprobe background daemon stopped.",
+        "daemon_not_running": "No active Netprobe background daemon found.",
         "help_modal_title": "Quick Help · Shortcuts & Options",
         "help_modal_hint": "[↑/↓] Scroll",
         "hk_s": "Run Mode",
@@ -682,6 +694,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "hk_d": "Eliminar Destino",
         "hk_v": "Alerta Visual",
         "hk_c": "Créditos",
+        "hk_g": "Segundo plano",
         "hk_n": "Instalar",
         "hk_x": "Restablecer",
         "hk_q": "Salir",
@@ -776,6 +789,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "credits_install_info": "Modo: Instalado · {path} · PATH: {path_st}",
         "path_registered": "Registrado",
         "path_not_registered": "No registrado",
+        "tip_g": "Deja el monitoreo activo en segundo plano y cierra la interfaz",
+        "bg_confirm_title": "Ejecutar en segundo plano",
+        "bg_confirm_body": "¿Deseas dejar Netprobe ejecutándose en segundo plano? La interfaz se cerrará, pero el monitoreo continuará activo y se reabrirá en pantalla completa si ocurre una caída.",
+        "bg_btn_confirm": "Pasar a segundo plano",
+        "bg_daemon_failed": "No se pudo iniciar el servicio en segundo plano: {detail}",
+        "daemon_quit_title": "Salir de Netprobe",
+        "daemon_quit_body": "Netprobe está conectado al monitoreo en segundo plano. ¿Qué deseas hacer?",
+        "daemon_quit_bg": "Volver a segundo plano",
+        "daemon_quit_stop": "Detener monitoreo y salir",
+        "daemon_stopped_msg": "Servicio en segundo plano de Netprobe detenido.",
+        "daemon_not_running": "No hay ningún servicio en segundo plano activo.",
         "help_modal_title": "Ayuda Rápida · Atajos y Opciones",
         "help_modal_hint": "[↑/↓] Desplazar",
         "hk_s": "Modo de ejecución",

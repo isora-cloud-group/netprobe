@@ -797,11 +797,11 @@ def handle_keypress(key: str, monitor: ContinuityMonitor, ui: UIState) -> bool:
     return False
 
 
-def run_tui(monitor: ContinuityMonitor) -> None:
+def run_tui(monitor: ContinuityMonitor, *, attach_alert: bool = False) -> None:
     """Launch the Textual TUI application with full keyboard and mouse support."""
     from netprobe.tui.textual_app import NetprobeApp
 
-    NetprobeApp(monitor).run()
+    NetprobeApp(monitor, attach_alert=attach_alert).run()
 
 
 def run_rich_tui(monitor: ContinuityMonitor) -> None:

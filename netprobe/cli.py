@@ -9,6 +9,12 @@ from pathlib import Path
 
 from netprobe.audio import AudioEngine
 from netprobe.audit import emit_windows_version_info, run_audit, run_decompile
+from netprobe.core.daemon import (
+    DaemonClientMonitor,
+    NetprobeDaemon,
+    cleanup_stale_daemon_files,
+    ipc_request,
+)
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.installer import (
     get_data_dir,
@@ -102,6 +108,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print installation mode (portable/installed), paths, version, and PATH status",
     )
+    parser.add_argument(
+        "--daemon",
+        action="store_true",
+        help="Run the headless monitoring backend daemon without opening the TUI",
+    )
+    parser.add_argument(
+        "--attach",
+        action="store_true",
+        help="Attach the TUI to a running background daemon",
+    )
+    parser.add_argument(
+        "--attach-alert",
+        action="store_true",
+        help="Attach the TUI to a running daemon focused on the active alert",
+    )
+    parser.add_argument(
+        "--stop-daemon",
+        action="store_true",
+        help="Stop the running background monitoring daemon and exit",
+    )
     parser.add_argument("--version", action="version", version=f"netprobe {VERSION}")
     args = parser.parse_args(argv)
 
@@ -151,6 +177,15 @@ def main(argv: list[str] | None = None) -> int:
         res = uninstall_netprobe()
         print(tr(cli_lang, "uninst_done", data_path=res["data_dir"]))
         return 0
+    if args.stop_daemon:
+        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
+        st = cleanup_stale_daemon_files(data_dir)
+        if st is None:
+            print(tr(cli_lang, "daemon_not_running"))
+            return 1
+        ipc_request(int(st["port"]), str(st["token"]), "stop_daemon", timeout_s=2.0)
+        print(tr(cli_lang, "daemon_stopped_msg"))
+        return 0
     if args.reset:
         cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         prompt_cfg = (
@@ -189,6 +224,48 @@ def main(argv: list[str] | None = None) -> int:
             warnings.append(f"Could not migrate legacy {LOG_FILENAME} to {args.log}: {exc}")
     logger = OutageLogger(args.log, mode_fn=lambda: "VPN" if config.get("vpn_mode", False) else "Directa")
     logger.initialize()
+
+    if args.daemon:
+        existing = cleanup_stale_daemon_files(data_dir)
+        if existing is not None:
+            return 0
+        monitor_ref_d: list[ContinuityMonitor] = []
+        audio_d = AudioEngine(
+            on_audio_failure=lambda: monitor_ref_d[0].enable_visual_fallback() if monitor_ref_d else None,
+            check_on_init=False,
+        )
+        mon_d = ContinuityMonitor(config, args.config, logger, audio_d, initial_warnings=warnings)
+        if args.lang is not None:
+            mon_d.language = resolve_language(args.lang)
+        monitor_ref_d.append(mon_d)
+        NetprobeDaemon(mon_d, data_dir).run_forever()
+        return 0
+
+    active_daemon = cleanup_stale_daemon_files(data_dir) if not args.once else None
+    if (args.attach or args.attach_alert) and active_daemon is None:
+        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
+        print(tr(cli_lang, "daemon_not_running"))
+        return 1
+
+    if active_daemon is not None and not args.once:
+        audio_cli = AudioEngine(check_on_init=True)
+        proxy = DaemonClientMonitor(
+            int(active_daemon["port"]),
+            str(active_daemon["token"]),
+            args.config,
+            logger,
+            audio_cli,
+        )
+        if args.lang is not None:
+            proxy.language = resolve_language(args.lang)
+        from netprobe.tui.app import run_tui
+
+        try:
+            run_tui(proxy, attach_alert=bool(args.attach_alert))  # type: ignore[arg-type]
+        finally:
+            proxy.detach()
+        return 0
+
     monitor_ref: list[ContinuityMonitor] = []
     audio = AudioEngine(
         on_audio_failure=lambda: monitor_ref[0].enable_visual_fallback() if monitor_ref else None,
