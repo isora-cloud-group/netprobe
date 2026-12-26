@@ -11,7 +11,7 @@
 
 > **«The continuity multimeter for your internet.»**
 >
-> 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
+> 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🎨 **[Design System](docs/DESIGN_SYSTEM.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -32,7 +32,7 @@ flowchart LR
     SM --> Agg["Priority Aggregator (Internet > DNS > Site)"]
     Agg --> Audio["AudioEngine (Daemon WAV Queue)"]
     Agg --> TUI["Textual App Shell TUI (cli -> tui -> core -> models)"]
-    SM --> Log["OutageLogger (logs/outages.csv, 5 MB Rotation)"]
+    SM --> Log["OutageLogger (data/logs/outages.csv, 5 MB Rotation)"]
 ```
 
 - **Strict layer decoupling:** `cli -> tui -> core -> models`. Zero `rich` imports exist outside `netprobe/tui/`.
@@ -59,7 +59,7 @@ flowchart LR
 | `R` | In Client Mode: **Switch View** between Local and configured remote servers. In Server Mode: manage **Active Servers** (multi-instance HTTP/JSON). |
 | `H` | Open live-updating **Event History** (renders latest 500 rows with real total count in title, local-timezone timestamps, `↑/↓`/`PgUp`/`PgDn`/`Home`/`End`, `[O]` Open in editor, `[C]` Archive & clear). |
 | `M` / `V` | Quick global shortcuts to mute/unmute **Sound alert** (`M`) or toggle solid header **Visual alert** (`V`). |
-| `L` / `C` / `X` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), reset `config.json` (`X`), or exit cleanly (`Q`). |
+| `L` / `C` / `N` / `X` / `Q` | Switch language (`EN`/`ES`), view credits/uninstall (`C`), install to user space in Portable Mode (`N`), reset `data/config.json` (`X`), or exit cleanly (`Q`). |
 | `?` / `F1` | Open the **Quick Help** modal (`F1` at any width, `?` on `>= 70` cols), or **Quick Menu** in compact sidecar mode (`< 70` cols). |
 
 ### Synthesized Audio Signatures (16-bit PCM WAV, 10 ms Fade)
@@ -99,7 +99,10 @@ python -m netprobe --once                  # Run one probe cycle and exit
 python -m netprobe --list-interfaces       # List detected IPv4 network adapters
 python -m netprobe --interfaces wan        # Probe all WAN-capable adapters simultaneously
 python -m netprobe --lang en               # Override UI language (auto, en, es)
-python -m netprobe --reset                 # Reset config.json to factory defaults (keeps logs/)
+python -m netprobe --install               # Install/update to user space (backs up prior code to releases/)
+python -m netprobe --install-status        # Show portable/installed mode, PATH status, and data/ path
+python -m netprobe --uninstall             # Uninstall from user space and PATH (preserves data/ and logs)
+python -m netprobe --reset                 # Reset data/config.json to factory defaults (keeps data/logs/)
 python -m netprobe --audit                 # Read-only AST/bytecode parity audit
 python -m netprobe --decompile ./audit_out # Export package sources, .dis bytecode, and SHA-256 manifest
 ```
@@ -108,11 +111,11 @@ python -m netprobe --decompile ./audit_out # Export package sources, .dis byteco
 
 ## 5. Configuration & Outage Log
 
-- **`config.json`:** Auto-generated with safe defaults if missing; corrupt fields trigger non-fatal warnings and fall back safely. Resettable via `[X]` or `--reset` without deleting logs.
-- **`logs/outages.csv`:** Operational audit log (`timestamp,tz,interface,mode,target,protocol,host,port,event,duration_s`) recording every probe (TCP/ICMP/DNS) and state transition, with `INTERRUPTED` recovery, 5 MB rotation (`logs/outages.csv.1`), and safe archiving via `[C] Clear` in `[H] History` (`logs/outages_<start>_a_<end>.csv`).
+- **`data/config.json`:** Auto-generated with safe defaults if missing (legacy root `config.json` and `.netprobe.key` auto-migrate on startup); corrupt fields trigger non-fatal warnings and fall back safely. Resettable via `[X]` or `--reset` without deleting logs.
+- **`data/logs/outages.csv`:** Operational audit log (`timestamp,tz,interface,mode,target,protocol,host,port,event,duration_s`) recording every probe (TCP/ICMP/DNS) and state transition, with `INTERRUPTED` recovery, 5 MB rotation (`data/logs/outages.csv.1`), and safe archiving via `[C] Clear` in `[H] History` (`data/logs/outages_<start>_a_<end>.csv`).
 
 > [!NOTE]
-> `logs/outages.csv` is an operational troubleshooting log for ISP escalation and internal diagnostics; it does not constitute certified SLA proof.
+> `data/logs/outages.csv` is an operational troubleshooting log for ISP escalation and internal diagnostics; it does not constitute certified SLA proof.
 
 ---
 

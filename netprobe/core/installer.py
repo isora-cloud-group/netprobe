@@ -31,6 +31,7 @@ _IGNORE_NAMES = {
     "dist",
     "config.json",
     "connections_history.jsonl",
+    ".netprobe.key",
     ".remote.key",
 }
 
@@ -95,15 +96,60 @@ def get_data_dir(
     base_dir: Path | None = None,
     install_dir: Path | None = None,
 ) -> Path:
-    """Return the runtime data directory (installed: <install_dir>/data; portable: <base_dir>/data or root)."""
+    """Return the centralized runtime data directory (<install_dir>/data or <base_dir>/data)."""
     cur = (base_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir()).resolve()
     if is_installed_runtime(cur, inst):
         return inst / "data"
-    data_sub = cur / "data"
-    if data_sub.exists() or not (cur / "config.json").exists():
-        return data_sub
-    return cur
+    return cur / "data"
+
+
+def migrate_legacy_runtime_data(base_dir: Path, data_dir: Path) -> list[str]:
+    """Safely migrate legacy root runtime files (config.json, .netprobe.key, logs/) into data/ without overwriting."""
+    warnings: list[str] = []
+    src_root = base_dir.resolve()
+    dst_root = data_dir.resolve()
+    if src_root == dst_root:
+        return warnings
+    try:
+        dst_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return [f"Could not create data directory {dst_root}: {exc}"]
+
+    for fname in ("config.json", ".netprobe.key"):
+        old_f = src_root / fname
+        new_f = dst_root / fname
+        if old_f.is_file() and not new_f.exists():
+            try:
+                shutil.move(str(old_f), str(new_f))
+            except OSError as exc:
+                warnings.append(f"Could not migrate {fname} to {new_f}: {exc}")
+
+    old_logs = src_root / "logs"
+    new_logs = dst_root / "logs"
+    if old_logs.is_dir():
+        try:
+            new_logs.mkdir(parents=True, exist_ok=True)
+            for item in list(old_logs.iterdir()):
+                if item.is_file():
+                    dest_item = new_logs / item.name
+                    if not dest_item.exists():
+                        shutil.move(str(item), str(dest_item))
+            if not any(old_logs.iterdir()):
+                old_logs.rmdir()
+        except OSError as exc:
+            warnings.append(f"Could not migrate logs/ to {new_logs}: {exc}")
+
+    legacy_csv = src_root / "outages.csv"
+    new_csv = new_logs / "outages.csv"
+    if legacy_csv.is_file() and not new_csv.exists():
+        try:
+            new_logs.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(legacy_csv), str(new_csv))
+        except OSError as exc:
+            warnings.append(f"Could not migrate outages.csv to {new_csv}: {exc}")
+
+    return warnings
 
 
 def read_installed_version(install_dir: Path) -> str:
@@ -347,7 +393,7 @@ def backup_existing_installation(
         backup_dir = releases_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
     backup_dir.mkdir(parents=True, exist_ok=True)
 
-    preserve = {"data", "logs", "releases", "config.json", "connections_history.jsonl", ".remote.key"}
+    preserve = {"data", "releases"}
     for child in list(install_dir.iterdir()):
         if child.name in preserve:
             continue
@@ -488,7 +534,7 @@ def uninstall_netprobe(
         except OSError:
             pass
 
-    preserve = {"data", "logs", "releases", "config.json", "connections_history.jsonl", ".remote.key"}
+    preserve = {"data", "releases"}
     if inst.exists():
         for child in list(inst.iterdir()):
             if child.name in preserve:
