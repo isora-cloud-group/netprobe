@@ -20,6 +20,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from netprobe.core.engine import ContinuityMonitor
+from netprobe.core.installer import get_install_status, install_netprobe, uninstall_netprobe
 from netprobe.core.remote import fetch_remote_status
 from netprobe.models import (
     AUTHOR,
@@ -41,6 +42,8 @@ from netprobe.tui.modals import (
     GeneratedTokenModal,
     HistoryModal,
     HostFormModal,
+    InstallConfirmModal,
+    InstallResultModal,
     InterfacesModal,
     LoadingModal,
     ModalNavMixin,
@@ -51,6 +54,7 @@ from netprobe.tui.modals import (
     ServerManagerModal,
     StopServersConfirmModal,
     TargetsModal,
+    UninstallConfirmModal,
     ViewPickerModal,
     VpnConfirmModal,
     handle_modal_home_end,
@@ -191,6 +195,8 @@ class NetprobeApp(App[None]):
         self._recovery_banner_until: float = 0.0
         self._iface_cards: list[Static] = []
         self._events_card: Static | None = None
+        self._install_status: dict[str, Any] = get_install_status()
+        self._is_portable: bool = self._install_status.get("mode") == "portable"
 
     @property
     def _view_remote(self) -> bool:
@@ -240,9 +246,16 @@ class NetprobeApp(App[None]):
             return tr(lang, desc_key), tr(lang, eff_tip)
         return tr(lang, key_name), tr(lang, tip_key)
 
+    def _visible_hotkeys(self) -> tuple[tuple[str, str, str, str], ...]:
+        if not self._is_portable:
+            return _HOTKEY_DEFS
+        # Insert [N] Install right before [Q] Quit in portable mode
+        return _HOTKEY_DEFS[:-1] + (("n", "[N]", "hk_n", "tip_n"), _HOTKEY_DEFS[-1])
+
     def _hotkey_layout(self, lang: str, width: int) -> tuple[int, int, dict[int, int]]:
         """Compute vertical-fill columns (max 3 rows per col on wide/medium) and max width per column."""
-        total = len(_HOTKEY_DEFS)
+        defs = self._visible_hotkeys()
+        total = len(defs)
         if width < 95:
             num_cols = 2
             rows_per_col = (total + 1) // 2
@@ -250,7 +263,7 @@ class NetprobeApp(App[None]):
             rows_per_col = 3
             num_cols = max(1, (total + rows_per_col - 1) // rows_per_col)
         widths: dict[int, int] = {}
-        for idx, (act, key_tag, key_name, tip_key) in enumerate(_HOTKEY_DEFS):
+        for idx, (act, key_tag, key_name, tip_key) in enumerate(defs):
             desc_txt, _ = self._resolve_hotkey_label_text(lang, act, key_name, tip_key)
             label_len = len(key_tag) + 1 + len(desc_txt)
             col = idx // rows_per_col
@@ -258,16 +271,16 @@ class NetprobeApp(App[None]):
                 widths[col] = label_len
         return num_cols, rows_per_col, widths
 
-    @staticmethod
-    def _grid_ordered_hotkeys(num_cols: int, rows_per_col: int) -> list[tuple[int, tuple[str, str, str, str]]]:
+    def _grid_ordered_hotkeys(self, num_cols: int, rows_per_col: int) -> list[tuple[int, tuple[str, str, str, str]]]:
         """Return (logical_idx, def) ordered row-by-row so Grid fills vertically by column."""
+        defs = self._visible_hotkeys()
         ordered: list[tuple[int, tuple[str, str, str, str]]] = []
-        total = len(_HOTKEY_DEFS)
+        total = len(defs)
         for r in range(rows_per_col):
             for c in range(num_cols):
                 idx = c * rows_per_col + r
                 if idx < total:
-                    ordered.append((idx, _HOTKEY_DEFS[idx]))
+                    ordered.append((idx, defs[idx]))
         return ordered
 
     @staticmethod
@@ -1294,11 +1307,45 @@ class NetprobeApp(App[None]):
             self._refresh_ui()
             label = LANGUAGE_LABELS.get(new_lang, new_lang)
             self._set_toast(tr(new_lang, "msg_lang_changed", label=label, code=new_lang.upper()), severity="information")
+        elif action == "n" and self._is_portable:
+            st = get_install_status()
+            def _after_install_confirm(confirmed: bool | None) -> None:
+                if not confirmed:
+                    return
+                self.show_loading(tr(lang, "inst_progress", new=VERSION))
+                def _do_install() -> tuple[bool, str]:
+                    try:
+                        res = install_netprobe()
+                        return True, tr(lang, "inst_done", new=VERSION, dest=res["install_dir"])
+                    except Exception as exc:
+                        return False, tr(lang, "inst_err", detail=exc)
+                def _on_done(res: tuple[bool, str]) -> None:
+                    self.hide_loading()
+                    if not self.is_mounted:
+                        return
+                    self._install_status = get_install_status()
+                    ok, msg = res
+                    if ok:
+                        self.push_screen(InstallResultModal(lang, tr(lang, "inst_title"), msg))
+                    else:
+                        self._set_toast(msg, severity="error")
+                self.run_worker(lambda: self.call_from_thread(_on_done, _do_install()), thread=True)
+            self.push_screen(InstallConfirmModal(lang, st), _after_install_confirm)
         elif action == "c":
+            st = get_install_status()
             def _after_credits(res: str | None) -> None:
                 if res == "reset":
                     self._trigger_action("x")
-            self.push_screen(CreditsModal(lang), _after_credits)
+                elif res == "uninstall":
+                    def _after_uninst(confirmed: bool | None) -> None:
+                        if not confirmed:
+                            return
+                        u_res = uninstall_netprobe()
+                        self._install_status = get_install_status()
+                        msg = tr(lang, "uninst_done", data_path=u_res["data_dir"])
+                        self.push_screen(InstallResultModal(lang, tr(lang, "uninst_title"), msg))
+                    self.push_screen(UninstallConfirmModal(lang, st), _after_uninst)
+            self.push_screen(CreditsModal(lang, install_status=st), _after_credits)
         elif action == "x":
             def _after_reset(confirmed: bool | None) -> None:
                 if confirmed:
@@ -1483,7 +1530,7 @@ class NetprobeApp(App[None]):
         elif key == "f1":
             event.stop()
             self._trigger_action("f1")
-        elif key in ("t", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r"):
+        elif key in ("t", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r") or (key == "n" and self._is_portable):
             event.stop()
             self._trigger_action(key)
         elif key in ("up", "down", "pageup", "pagedown", "home", "end"):

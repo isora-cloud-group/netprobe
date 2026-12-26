@@ -1802,3 +1802,122 @@ def test_remote_client_label_and_down_header(tmp_path: Path) -> None:
         asyncio.run(_run())
     finally:
         srv_mon.stop_remote_server()
+
+
+def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
+    from datetime import datetime
+    from netprobe.core.installer import (
+        add_to_path_string,
+        get_install_status,
+        install_netprobe,
+        remove_from_path_string,
+        uninstall_netprobe,
+    )
+
+    # 1) PATH string manipulation: preserves %USERPROFILE% and avoids duplicates
+    raw = r"%USERPROFILE%\bin;C:\Tools"
+    p1, added1 = add_to_path_string(raw, r"C:\Users\me\AppData\Local\Netprobe\bin", sep=";", case_insensitive=True)
+    assert added1 is True
+    assert r"%USERPROFILE%\bin" in p1
+    p2, added2 = add_to_path_string(p1, "c:\\users\\me\\appdata\\local\\netprobe\\bin\\", sep=";", case_insensitive=True)
+    assert added2 is False and p2 == p1
+    p3, removed = remove_from_path_string(p1, r"C:\Users\me\AppData\Local\Netprobe\bin", sep=";", case_insensitive=True)
+    assert removed is True and p3 == raw
+
+    # 2) Install -> backup to releases/v1.4.0 -> timestamped backup -> clean uninstall preserving data/
+    src_dir = tmp_path / "downloads" / "netprobe"
+    (src_dir / "netprobe").mkdir(parents=True)
+    (src_dir / "netprobe" / "__init__.py").write_text("# netprobe", encoding="utf-8")
+    (src_dir / "requirements.txt").write_text("textual>=0.80.0\n", encoding="utf-8")
+
+    inst_dir = tmp_path / "AppData" / "Local" / "Netprobe"
+    (inst_dir / "netprobe").mkdir(parents=True)
+    (inst_dir / ".netprobe_version").write_text("1.4.0", encoding="utf-8")
+    (inst_dir / "data").mkdir(parents=True)
+    hist_file = inst_dir / "data" / "connections_history.jsonl"
+    hist_file.write_text('{"event":"TEST"}\n', encoding="utf-8")
+    cfg_file = inst_dir / "data" / "config.json"
+    cfg_file.write_text('{"language":"es"}\n', encoding="utf-8")
+
+    st_before = get_install_status(base_dir=src_dir, install_dir=inst_dir, home=tmp_path)
+    assert st_before["mode"] == "portable"
+    assert st_before["installed"] is True
+    assert st_before["installed_version"] == "1.4.0"
+
+    res1 = install_netprobe(source_dir=src_dir, install_dir=inst_dir, home=tmp_path, create_venv=False, modify_path=False)
+    assert res1["ok"] is True
+    assert (inst_dir / "releases" / "v1.4.0").is_dir()
+    assert (src_dir / "netprobe" / "__init__.py").is_file()  # source copied, not moved
+    assert hist_file.read_text(encoding="utf-8") == '{"event":"TEST"}\n'
+    assert cfg_file.read_text(encoding="utf-8") == '{"language":"es"}\n'
+
+    # Second replacement with same old version creates timestamped releases/v1.6.0_YYYYMMDD_HHMMSS
+    fixed_dt = datetime(2026, 12, 26, 10, 30, 0)
+    res2 = install_netprobe(
+        source_dir=src_dir,
+        install_dir=inst_dir,
+        home=tmp_path,
+        create_venv=False,
+        modify_path=False,
+        now_fn=lambda: fixed_dt,
+    )
+    assert Path(res2["backup_dir"]).name == "v1.6.0"
+    res3 = install_netprobe(
+        source_dir=src_dir,
+        install_dir=inst_dir,
+        home=tmp_path,
+        create_venv=False,
+        modify_path=False,
+        now_fn=lambda: fixed_dt,
+    )
+    assert Path(res3["backup_dir"]).name == "v1.6.0_20261226_103000"
+
+    # Clean uninstall removes program files & launcher but strictly preserves data/
+    u_res = uninstall_netprobe(install_dir=inst_dir, home=tmp_path, modify_path=False)
+    assert u_res["ok"] is True
+    assert not (inst_dir / "netprobe").exists()
+    assert hist_file.is_file()
+    assert cfg_file.is_file()
+
+
+def test_tui_portable_install_hotkey_and_credits_uninstall(tmp_path: Path) -> None:
+    from netprobe.tui.modals import CreditsModal, InstallConfirmModal
+
+    mon, _ = _make_monitor(tmp_path / "tui_inst", config_overrides={"language": "es"})
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            # Portable mode shows [N] Instalar right before [Q] Salir
+            btn_n = app.query_one("#hk-n")
+            assert "Instalar" in str(btn_n.label)
+            await pilot.click("#hk-n")
+            await pilot.pause()
+            assert isinstance(app.screen, InstallConfirmModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-cancel"
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # CreditsModal in installed mode shows Uninstall button while keeping safe focus on Back
+            app.push_screen(
+                CreditsModal(
+                    "es",
+                    install_status={"mode": "installed", "install_dir": "C:/Users/test/AppData/Local/Netprobe", "path_registered": True},
+                )
+            )
+            await pilot.pause()
+            assert isinstance(app.screen, CreditsModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-close"
+            assert app.screen.query_one("#btn-uninstall") is not None
+
+    asyncio.run(_run())
+
+
+def test_cli_install_status_flag(capsys: Any) -> None:
+    from netprobe.cli import main
+
+    rc = main(["--install-status"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "mode:" in out and "install_dir:" in out and "data_dir:" in out

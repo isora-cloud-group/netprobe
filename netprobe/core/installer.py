@@ -1,0 +1,509 @@
+# Copyright 2026 Sandra Gabriela Puerto Torres
+# Licensed under the Apache License, Version 2.0
+"""User-space installation, portable mode detection, PATH management, and safe uninstall (zero rich/textual)."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from netprobe.models import VERSION, get_base_dir
+
+VERSION_MARKER_FILE = ".netprobe_version"
+_POSIX_BLOCK_START = "# >>> netprobe PATH >>>"
+_POSIX_BLOCK_END = "# <<< netprobe PATH <<<"
+
+_IGNORE_NAMES = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "logs",
+    "data",
+    "releases",
+    "build",
+    "dist",
+    "config.json",
+    "connections_history.jsonl",
+    ".remote.key",
+}
+
+
+def get_user_install_dir(
+    *,
+    is_windows: bool | None = None,
+    home: Path | None = None,
+    local_appdata: str | None = None,
+) -> Path:
+    """Return the fixed per-user installation directory (no admin privileges required)."""
+    win = (os.name == "nt") if is_windows is None else is_windows
+    base_home = (home or Path.home()).resolve()
+    if win:
+        la = local_appdata if local_appdata is not None else os.environ.get("LOCALAPPDATA", "")
+        root = Path(la).resolve() if la.strip() else (base_home / "AppData" / "Local")
+        return root / "Netprobe"
+    return base_home / ".local" / "share" / "netprobe"
+
+
+def get_bin_dir(
+    install_dir: Path,
+    *,
+    is_windows: bool | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the user-space bin directory holding the netprobe launcher."""
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if win:
+        return install_dir / "bin"
+    base_home = (home or Path.home()).resolve()
+    return base_home / ".local" / "bin"
+
+
+def get_launcher_path(
+    install_dir: Path,
+    *,
+    is_windows: bool | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the launcher script/binary path inside the user-space bin directory."""
+    win = (os.name == "nt") if is_windows is None else is_windows
+    bdir = get_bin_dir(install_dir, is_windows=win, home=home)
+    return bdir / ("netprobe.cmd" if win else "netprobe")
+
+
+def is_installed_runtime(
+    base_dir: Path | None = None,
+    install_dir: Path | None = None,
+) -> bool:
+    """Return True when the currently running process lives inside the fixed user install directory."""
+    cur = (base_dir or get_base_dir()).resolve()
+    inst = (install_dir or get_user_install_dir()).resolve()
+    try:
+        cur.relative_to(inst)
+        return True
+    except ValueError:
+        return False
+
+
+def get_data_dir(
+    base_dir: Path | None = None,
+    install_dir: Path | None = None,
+) -> Path:
+    """Return the runtime data directory (installed: <install_dir>/data; portable: <base_dir>/data or root)."""
+    cur = (base_dir or get_base_dir()).resolve()
+    inst = (install_dir or get_user_install_dir()).resolve()
+    if is_installed_runtime(cur, inst):
+        return inst / "data"
+    data_sub = cur / "data"
+    if data_sub.exists() or not (cur / "config.json").exists():
+        return data_sub
+    return cur
+
+
+def read_installed_version(install_dir: Path) -> str:
+    """Read the installed Netprobe version from marker or models.py if present."""
+    marker = install_dir / VERSION_MARKER_FILE
+    if marker.is_file():
+        try:
+            ver = marker.read_text(encoding="utf-8").strip()
+            if ver:
+                return ver
+        except OSError:
+            pass
+    models_py = install_dir / "netprobe" / "models.py"
+    if models_py.is_file():
+        try:
+            m = re.search(r'VERSION\s*=\s*["\']([^"\']+)["\']', models_py.read_text(encoding="utf-8"))
+            if m:
+                return m.group(1).strip()
+        except OSError:
+            pass
+    return ""
+
+
+def has_existing_installation(install_dir: Path) -> bool:
+    """Return True if install_dir already contains a previous Netprobe installation."""
+    if not install_dir.exists():
+        return False
+    return any(
+        (install_dir / p).exists()
+        for p in (VERSION_MARKER_FILE, "netprobe", "bin", "pyproject.toml", ".venv")
+    )
+
+
+def normalize_path_entry(entry: str, *, case_insensitive: bool | None = None) -> str:
+    """Normalize a PATH entry (strip quotes/trailing slashes) for duplicate-free comparison."""
+    cleaned = entry.strip().strip('"').strip()
+    if not cleaned:
+        return ""
+    ci = (os.name == "nt") if case_insensitive is None else case_insensitive
+    # Preserve drive root like C:\ while trimming trailing slashes on subdirectories
+    if len(cleaned) > 3 or (len(cleaned) == 3 and cleaned[1:] not in (":\\", ":/")):
+        cleaned = cleaned.rstrip("\\/")
+    elif cleaned == "/":
+        pass
+    else:
+        cleaned = cleaned.rstrip("\\/") or cleaned
+    if ci:
+        cleaned = cleaned.replace("/", "\\").lower()
+    return cleaned
+
+
+def add_to_path_string(
+    raw_path: str,
+    target_dir: str,
+    sep: str = os.pathsep,
+    *,
+    case_insensitive: bool | None = None,
+) -> tuple[str, bool]:
+    """Append target_dir to raw_path without expanding variables or creating duplicates."""
+    norm_target = normalize_path_entry(target_dir, case_insensitive=case_insensitive)
+    if not norm_target:
+        return raw_path, False
+    parts = [p for p in raw_path.split(sep) if p.strip()]
+    for p in parts:
+        if normalize_path_entry(p, case_insensitive=case_insensitive) == norm_target:
+            return raw_path, False
+    parts.append(target_dir.strip())
+    return sep.join(parts), True
+
+
+def remove_from_path_string(
+    raw_path: str,
+    target_dir: str,
+    sep: str = os.pathsep,
+    *,
+    case_insensitive: bool | None = None,
+) -> tuple[str, bool]:
+    """Remove all matching occurrences of target_dir from raw_path without altering other entries."""
+    norm_target = normalize_path_entry(target_dir, case_insensitive=case_insensitive)
+    if not norm_target:
+        return raw_path, False
+    parts = [p for p in raw_path.split(sep) if p.strip()]
+    kept: list[str] = []
+    removed = False
+    for p in parts:
+        if normalize_path_entry(p, case_insensitive=case_insensitive) == norm_target:
+            removed = True
+        else:
+            kept.append(p)
+    if not removed:
+        return raw_path, False
+    return sep.join(kept), True
+
+
+def _win_read_user_path() -> tuple[str, int]:
+    import winreg  # type: ignore[import-not-found]
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ) as key:
+            val, rtype = winreg.QueryValueEx(key, "Path")
+            return str(val or ""), int(rtype)
+    except FileNotFoundError:
+        return "", winreg.REG_EXPAND_SZ
+    except OSError:
+        return "", winreg.REG_EXPAND_SZ
+
+
+def _win_write_user_path(new_val: str, reg_type: int | None = None) -> None:
+    import ctypes
+    import winreg  # type: ignore[import-not-found]
+
+    eff_type = winreg.REG_EXPAND_SZ if reg_type is None else reg_type
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "Path", 0, eff_type, new_val)
+    try:
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 2000, None)
+    except Exception:
+        pass
+
+
+def is_bin_in_user_path(bin_dir: Path, *, home: Path | None = None) -> bool:
+    """Check whether bin_dir is registered in the user's persistent PATH."""
+    if os.name == "nt":
+        raw, _ = _win_read_user_path()
+        norm_target = normalize_path_entry(str(bin_dir), case_insensitive=True)
+        return any(
+            normalize_path_entry(p, case_insensitive=True) == norm_target
+            for p in raw.split(";")
+            if p.strip()
+        )
+    base_home = (home or Path.home()).resolve()
+    for rc_name in (".bashrc", ".zshrc"):
+        rc = base_home / rc_name
+        if rc.is_file():
+            try:
+                txt = rc.read_text(encoding="utf-8", errors="ignore")
+                if _POSIX_BLOCK_START in txt or str(bin_dir) in txt:
+                    return True
+            except OSError:
+                pass
+    norm_target = normalize_path_entry(str(bin_dir), case_insensitive=False)
+    return any(
+        normalize_path_entry(p, case_insensitive=False) == norm_target
+        for p in os.environ.get("PATH", "").split(os.pathsep)
+        if p.strip()
+    )
+
+
+def register_user_path(bin_dir: Path, *, home: Path | None = None) -> bool:
+    """Add bin_dir to the user-level PATH (HKCU\\Environment on Windows, shell rc on POSIX)."""
+    if os.name == "nt":
+        raw, rtype = _win_read_user_path()
+        import winreg  # type: ignore[import-not-found]
+        eff_type = rtype if rtype in (winreg.REG_EXPAND_SZ, winreg.REG_SZ) else winreg.REG_EXPAND_SZ
+        new_val, changed = add_to_path_string(raw, str(bin_dir), sep=";", case_insensitive=True)
+        if changed:
+            _win_write_user_path(new_val, eff_type)
+        return changed
+    base_home = (home or Path.home()).resolve()
+    block = f'\n{_POSIX_BLOCK_START}\nexport PATH="$HOME/.local/bin:$PATH"\n{_POSIX_BLOCK_END}\n'
+    targets = [base_home / n for n in (".bashrc", ".zshrc") if (base_home / n).is_file()]
+    if not targets:
+        targets = [base_home / ".bashrc"]
+    changed_any = False
+    for rc in targets:
+        existing = rc.read_text(encoding="utf-8", errors="ignore") if rc.is_file() else ""
+        if _POSIX_BLOCK_START not in existing:
+            rc.write_text(existing.rstrip() + block, encoding="utf-8")
+            changed_any = True
+    return changed_any
+
+
+def unregister_user_path(bin_dir: Path, *, home: Path | None = None) -> bool:
+    """Remove bin_dir from the user-level PATH without touching unrelated entries."""
+    if os.name == "nt":
+        raw, rtype = _win_read_user_path()
+        import winreg  # type: ignore[import-not-found]
+        eff_type = rtype if rtype in (winreg.REG_EXPAND_SZ, winreg.REG_SZ) else winreg.REG_EXPAND_SZ
+        new_val, changed = remove_from_path_string(raw, str(bin_dir), sep=";", case_insensitive=True)
+        if changed:
+            _win_write_user_path(new_val, eff_type)
+        return changed
+    base_home = (home or Path.home()).resolve()
+    changed_any = False
+    pattern = re.compile(
+        r"\n?" + re.escape(_POSIX_BLOCK_START) + r".*?" + re.escape(_POSIX_BLOCK_END) + r"\n?",
+        re.DOTALL,
+    )
+    for rc_name in (".bashrc", ".zshrc"):
+        rc = base_home / rc_name
+        if rc.is_file():
+            txt = rc.read_text(encoding="utf-8", errors="ignore")
+            new_txt, n_sub = pattern.subn("\n", txt)
+            if n_sub > 0:
+                rc.write_text(new_txt, encoding="utf-8")
+                changed_any = True
+    return changed_any
+
+
+def get_install_status(
+    *,
+    base_dir: Path | None = None,
+    install_dir: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Return current mode ('portable'|'installed'), install path, version, PATH status, and data path."""
+    cur = (base_dir or get_base_dir()).resolve()
+    inst = (install_dir or get_user_install_dir(home=home)).resolve()
+    bdir = get_bin_dir(inst, home=home)
+    launcher = get_launcher_path(inst, home=home)
+    installed = has_existing_installation(inst)
+    inst_ver = read_installed_version(inst) if installed else ""
+    mode = "installed" if is_installed_runtime(cur, inst) else "portable"
+    data_dir = get_data_dir(cur, inst)
+    return {
+        "mode": mode,
+        "base_dir": str(cur),
+        "install_dir": str(inst),
+        "bin_dir": str(bdir),
+        "launcher_path": str(launcher),
+        "installed": installed,
+        "installed_version": inst_ver,
+        "current_version": VERSION,
+        "path_registered": is_bin_in_user_path(bdir, home=home),
+        "data_dir": str(data_dir),
+    }
+
+
+def backup_existing_installation(
+    install_dir: Path,
+    old_version: str,
+    *,
+    now_fn: Callable[[], datetime] = datetime.now,
+) -> Path:
+    """Move only previous program/binary/venv files to releases/v{old}, preserving data/, logs/, config.json."""
+    releases_root = install_dir / "releases"
+    releases_root.mkdir(parents=True, exist_ok=True)
+    tag = f"v{old_version or 'unknown'}"
+    backup_dir = releases_root / tag
+    if backup_dir.exists():
+        backup_dir = releases_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    preserve = {"data", "logs", "releases", "config.json", "connections_history.jsonl", ".remote.key"}
+    for child in list(install_dir.iterdir()):
+        if child.name in preserve:
+            continue
+        shutil.move(str(child), str(backup_dir / child.name))
+    return backup_dir
+
+
+def _copy_project_tree(source_dir: Path, install_dir: Path) -> None:
+    install_dir.mkdir(parents=True, exist_ok=True)
+    for item in source_dir.iterdir():
+        if item.name in _IGNORE_NAMES or item.name.endswith(".pyc") or item.name.endswith(".zip"):
+            continue
+        dest = install_dir / item.name
+        if item.is_dir():
+            shutil.copytree(
+                item,
+                dest,
+                ignore=shutil.ignore_patterns(*_IGNORE_NAMES, "*.pyc", "*.pyo"),
+                dirs_exist_ok=True,
+            )
+        elif item.is_file():
+            shutil.copy2(item, dest)
+
+
+def _write_launchers(
+    install_dir: Path,
+    bin_dir: Path,
+    *,
+    is_frozen: bool,
+    exe_path: Path | None,
+    is_windows: bool | None = None,
+    home: Path | None = None,
+) -> Path:
+    win = (os.name == "nt") if is_windows is None else is_windows
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    launcher = get_launcher_path(install_dir, is_windows=win, home=home)
+    if is_frozen and exe_path is not None:
+        target_exe = bin_dir / exe_path.name
+        shutil.copy2(exe_path, target_exe)
+        if win:
+            launcher.write_text(f'@echo off\r\n"{target_exe}" %*\r\n', encoding="utf-8")
+        else:
+            launcher.write_text(f'#!/usr/bin/env sh\nexec "{target_exe}" "$@"\n', encoding="utf-8")
+            launcher.chmod(0o755)
+        return launcher
+
+    if win:
+        py_exe = install_dir / ".venv" / "Scripts" / "python.exe"
+        if not py_exe.exists():
+            py_exe = Path(sys.executable)
+        launcher.write_text(
+            f'@echo off\r\nset "PYTHONPATH={install_dir}"\r\n"{py_exe}" -m netprobe %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        py_exe = install_dir / ".venv" / "bin" / "python"
+        if not py_exe.exists():
+            py_exe = Path(sys.executable)
+        launcher.write_text(
+            f'#!/usr/bin/env sh\nexport PYTHONPATH="{install_dir}"\nexec "{py_exe}" -m netprobe "$@"\n',
+            encoding="utf-8",
+        )
+        launcher.chmod(0o755)
+    return launcher
+
+
+def install_netprobe(
+    *,
+    source_dir: Path | None = None,
+    install_dir: Path | None = None,
+    home: Path | None = None,
+    create_venv: bool = True,
+    modify_path: bool = True,
+    now_fn: Callable[[], datetime] = datetime.now,
+) -> dict[str, Any]:
+    """Copy Netprobe to user-space install_dir, backing up any prior install to releases/v{old}."""
+    src = (source_dir or get_base_dir()).resolve()
+    inst = (install_dir or get_user_install_dir(home=home)).resolve()
+    bdir = get_bin_dir(inst, home=home)
+    is_frozen = bool(getattr(sys, "frozen", False))
+
+    backup_dir: Path | None = None
+    old_ver = ""
+    if has_existing_installation(inst):
+        old_ver = read_installed_version(inst) or "unknown"
+        backup_dir = backup_existing_installation(inst, old_ver, now_fn=now_fn)
+
+    (inst / "data").mkdir(parents=True, exist_ok=True)
+    if not is_frozen:
+        _copy_project_tree(src, inst)
+        if create_venv:
+            venv_dir = inst / ".venv"
+            subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+            v_py = venv_dir / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+            req = inst / "requirements.txt"
+            if req.is_file():
+                subprocess.run([str(v_py), "-m", "pip", "install", "--quiet", "-r", str(req)], check=True)
+
+    (inst / VERSION_MARKER_FILE).write_text(VERSION, encoding="utf-8")
+    launcher = _write_launchers(
+        inst,
+        bdir,
+        is_frozen=is_frozen,
+        exe_path=Path(sys.executable) if is_frozen else None,
+        home=home,
+    )
+    path_updated = register_user_path(bdir, home=home) if modify_path else False
+    return {
+        "ok": True,
+        "install_dir": str(inst),
+        "bin_dir": str(bdir),
+        "launcher_path": str(launcher),
+        "data_dir": str(inst / "data"),
+        "backup_dir": str(backup_dir) if backup_dir else "",
+        "old_version": old_ver,
+        "version": VERSION,
+        "path_updated": path_updated,
+    }
+
+
+def uninstall_netprobe(
+    *,
+    install_dir: Path | None = None,
+    home: Path | None = None,
+    modify_path: bool = True,
+) -> dict[str, Any]:
+    """Remove program files, .venv, launcher, and user PATH entry while strictly preserving data/ and logs."""
+    inst = (install_dir or get_user_install_dir(home=home)).resolve()
+    bdir = get_bin_dir(inst, home=home)
+    launcher = get_launcher_path(inst, home=home)
+    data_dir = inst / "data"
+
+    path_removed = unregister_user_path(bdir, home=home) if modify_path else False
+
+    if launcher.is_file():
+        try:
+            launcher.unlink()
+        except OSError:
+            pass
+
+    preserve = {"data", "logs", "releases", "config.json", "connections_history.jsonl", ".remote.key"}
+    if inst.exists():
+        for child in list(inst.iterdir()):
+            if child.name in preserve:
+                continue
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+
+    return {
+        "ok": True,
+        "install_dir": str(inst),
+        "data_dir": str(data_dir),
+        "path_removed": path_removed,
+    }

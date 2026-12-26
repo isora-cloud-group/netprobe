@@ -623,17 +623,144 @@ class ResetConfirmModal(ModalNavMixin[bool]):
             self.dismiss(False)
 
 
-class CreditsModal(ModalNavMixin[str | None]):
-    """Full credits, links, license, and factory reset trigger."""
+class InstallConfirmModal(ModalNavMixin[bool]):
+    """Confirm installing or replacing Netprobe in user space (safe default focus on Cancel)."""
 
-    def __init__(self, lang: str) -> None:
+    def __init__(self, lang: str, status: dict[str, Any]) -> None:
         super().__init__()
         self.lang = lang
+        self.status = status
+
+    def compose(self) -> ComposeResult:
+        installed = bool(self.status.get("installed"))
+        old_v = str(self.status.get("installed_version") or "unknown")
+        new_v = str(self.status.get("current_version") or "")
+        dest = str(self.status.get("install_dir") or "")
+        data_dir = str(Path(dest) / "data") if dest else ""
+        body = (
+            tr(self.lang, "inst_confirm_replace", old=old_v, new=new_v)
+            if installed
+            else tr(self.lang, "inst_body_new", new=new_v, dest=dest, data_dir=data_dir)
+        )
+        ok_lbl = tr(self.lang, "inst_btn_replace" if installed else "inst_btn_install")
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "inst_title"), classes="modal-title")
+            yield Static(body, classes="modal-body-text")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(_btn_text(tr(self.lang, "btn_key_yes"), ok_lbl), id="btn-yes", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "btn-yes")
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("s", "y"):
+            event.stop()
+            self.dismiss(True)
+        elif event.key in ("escape", "n"):
+            event.stop()
+            self.dismiss(False)
+        elif event.key == "enter":
+            focused = self.focused
+            event.stop()
+            self.dismiss(focused is not None and focused.id == "btn-yes")
+
+
+class UninstallConfirmModal(ModalNavMixin[bool]):
+    """Confirm clean uninstall preserving data/ and logs (safe default focus on Cancel)."""
+
+    def __init__(self, lang: str, status: dict[str, Any]) -> None:
+        super().__init__()
+        self.lang = lang
+        self.status = status
+
+    def compose(self) -> ComposeResult:
+        body = tr(
+            self.lang,
+            "uninst_confirm",
+            dest=str(self.status.get("install_dir") or ""),
+            data_dir=str(self.status.get("data_dir") or ""),
+        )
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "uninst_title"), classes="modal-title")
+            yield Static(body, classes="modal-body-text")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(
+                    _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "uninst_btn")),
+                    id="btn-yes",
+                    classes="modal-btn btn-danger",
+                )
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "btn-yes")
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("s", "y"):
+            event.stop()
+            self.dismiss(True)
+        elif event.key in ("escape", "n"):
+            event.stop()
+            self.dismiss(False)
+        elif event.key == "enter":
+            focused = self.focused
+            event.stop()
+            self.dismiss(focused is not None and focused.id == "btn-yes")
+
+
+class InstallResultModal(ModalNavMixin[None]):
+    """Compact informational result dialog for install/uninstall completion."""
+
+    def __init__(self, lang: str, title: str, message: str) -> None:
+        super().__init__()
+        self.lang = lang
+        self.res_title = title
+        self.res_message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(self.res_title, classes="modal-title")
+            yield Static(self.res_message, classes="modal-body-text")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(_btn_text("[Esc / Enter]", tr(self.lang, "btn_back")), id="btn-ok", classes="modal-btn btn-primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-ok", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "enter", "q"):
+            event.stop()
+            self.dismiss(None)
+
+
+class CreditsModal(ModalNavMixin[str | None]):
+    """Full credits, links, license, install status (when installed), and factory reset trigger."""
+
+    def __init__(self, lang: str, install_status: dict[str, Any] | None = None) -> None:
+        super().__init__()
+        self.lang = lang
+        self.install_status = install_status
 
     def compose(self) -> ComposeResult:
         title = tr(self.lang, "modal_credits_title")
         arch_lbl = tr(self.lang, "modal_credits_arch")
         impl_lbl = tr(self.lang, "modal_credits_impl")
+        is_installed = bool(self.install_status and self.install_status.get("mode") == "installed")
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title")
             yield Static(f"{arch_lbl}: {AUTHOR}", classes="credits-line")
@@ -645,8 +772,24 @@ class CreditsModal(ModalNavMixin[str | None]):
             links.append("LinkedIn", style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}")
             yield Static(links, classes="credits-line")
             yield Static(f"© 2026 {AUTHOR} | {LICENSE_ID}", classes="credits-muted")
+            if is_installed and self.install_status is not None:
+                path_st = tr(
+                    self.lang,
+                    "path_registered" if self.install_status.get("path_registered") else "path_not_registered",
+                )
+                yield Static(
+                    tr(
+                        self.lang,
+                        "credits_install_info",
+                        path=self.install_status.get("install_dir", ""),
+                        path_st=path_st,
+                    ),
+                    classes="credits-muted",
+                )
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
+                if is_installed:
+                    yield Button(tr(self.lang, "uninst_btn"), id="btn-uninstall", classes="modal-btn btn-danger")
                 yield Button(
                     _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
                     id="btn-close",
@@ -657,7 +800,12 @@ class CreditsModal(ModalNavMixin[str | None]):
         self.query_one("#btn-close", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss("reset" if event.button.id == "btn-reset" else None)
+        if event.button.id == "btn-reset":
+            self.dismiss("reset")
+        elif event.button.id == "btn-uninstall":
+            self.dismiss("uninstall")
+        else:
+            self.dismiss(None)
 
     def on_key(self, event: events.Key) -> None:
         if self.handle_common_nav(event):
@@ -671,7 +819,12 @@ class CreditsModal(ModalNavMixin[str | None]):
         elif event.key == "enter":
             focused = self.focused
             event.stop()
-            self.dismiss("reset" if focused is not None and focused.id == "btn-reset" else None)
+            if focused is not None and focused.id == "btn-reset":
+                self.dismiss("reset")
+            elif focused is not None and focused.id == "btn-uninstall":
+                self.dismiss("uninstall")
+            else:
+                self.dismiss(None)
 
 
 class QuickMenuModal(ModalNavMixin[str | None]):

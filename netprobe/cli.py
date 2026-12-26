@@ -10,6 +10,12 @@ from pathlib import Path
 from netprobe.audio import AudioEngine
 from netprobe.audit import emit_windows_version_info, run_audit, run_decompile
 from netprobe.core.engine import ContinuityMonitor
+from netprobe.core.installer import (
+    get_data_dir,
+    get_install_status,
+    install_netprobe,
+    uninstall_netprobe,
+)
 from netprobe.core.logging_csv import OutageLogger, load_config, save_config
 from netprobe.models import (
     APP_NAME,
@@ -22,15 +28,17 @@ from netprobe.models import (
     detect_system_language,
     get_base_dir,
     resolve_language,
+    tr,
 )
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for netprobe."""
     base = get_base_dir()
+    data_dir = get_data_dir(base)
     parser = argparse.ArgumentParser(description=f"{APP_NAME} - Network continuity multimeter")
-    parser.add_argument("--config", type=Path, default=base / CONFIG_FILENAME, help="Path to config.json")
-    parser.add_argument("--log", type=Path, default=base / LOG_DIR / LOG_FILENAME, help="Path to logs/outages.csv")
+    parser.add_argument("--config", type=Path, default=data_dir / CONFIG_FILENAME, help="Path to config.json")
+    parser.add_argument("--log", type=Path, default=data_dir / LOG_DIR / LOG_FILENAME, help="Path to logs/outages.csv")
     parser.add_argument("--once", action="store_true", help="Run a single probe cycle, print status, and exit")
     parser.add_argument(
         "--audit",
@@ -75,6 +83,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Reset config.json to factory defaults (keeps outages.csv) and exit",
     )
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="Install or update Netprobe in user space (backs up prior version to releases/)",
+    )
+    parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Uninstall Netprobe from user space and PATH (preserves data/ and logs)",
+    )
+    parser.add_argument(
+        "--install-status",
+        "--status",
+        dest="install_status",
+        action="store_true",
+        help="Print installation mode (portable/installed), paths, version, and PATH status",
+    )
     parser.add_argument("--version", action="version", version=f"netprobe {VERSION}")
     args = parser.parse_args(argv)
 
@@ -84,6 +109,46 @@ def main(argv: list[str] | None = None) -> int:
         return run_audit()
     if args.decompile_dir is not None:
         return run_decompile(args.decompile_dir)
+    if args.install_status:
+        st = get_install_status(base_dir=base)
+        print(f"mode: {st['mode']}")
+        print(f"version: {st['current_version']}")
+        print(f"installed: {st['installed']} ({st['installed_version'] or 'none'})")
+        print(f"install_dir: {st['install_dir']}")
+        print(f"bin_dir: {st['bin_dir']}")
+        print(f"path_registered: {st['path_registered']}")
+        print(f"data_dir: {st['data_dir']}")
+        return 0
+    if args.install:
+        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
+        st = get_install_status(base_dir=base)
+        if st["installed"]:
+            old_v = st["installed_version"] or "unknown"
+            prompt = tr(cli_lang, "inst_confirm_replace", old=old_v, new=VERSION)
+            suffix = " [s/N]: " if cli_lang == "es" else " [y/N]: "
+            ans = input(prompt + suffix).strip().lower()
+            if ans not in ("s", "si", "sí", "y", "yes"):
+                print(tr(cli_lang, "msg_cancelled"))
+                return 0
+        try:
+            res = install_netprobe(source_dir=base)
+        except Exception as exc:
+            print(tr(cli_lang, "inst_err", detail=exc))
+            return 1
+        print(tr(cli_lang, "inst_done", new=VERSION, dest=res["install_dir"]))
+        return 0
+    if args.uninstall:
+        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
+        st = get_install_status(base_dir=base)
+        prompt = tr(cli_lang, "uninst_confirm", dest=st["install_dir"], data_dir=st["data_dir"])
+        suffix = " [s/N]: " if cli_lang == "es" else " [y/N]: "
+        ans = input(prompt + suffix).strip().lower()
+        if ans not in ("s", "si", "sí", "y", "yes"):
+            print(tr(cli_lang, "msg_cancelled"))
+            return 0
+        res = uninstall_netprobe()
+        print(tr(cli_lang, "uninst_done", data_path=res["data_dir"]))
+        return 0
     if args.reset:
         cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         prompt_cfg = (
