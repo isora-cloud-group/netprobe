@@ -1,9 +1,9 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.6.0`)
+### Network Continuity Probe (`v1.7.0`)
 
 - **Component:** `netprobe` (CLI & Textual TUI Network Continuity Multimeter)
-- **Version:** `1.6.0`
-- **License:** `Apache-2.0`
+- **Version:** `1.7.0`
+- **License:** `Apache-2.0` (`© 2026 Sandra Gabriela Puerto Torres`)
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
 - **AI Engineering:** Google Antigravity AI
 - **Contact & Support:** `contact@isora.com.co` | `security@isora.com.co`
@@ -30,12 +30,26 @@
 
 ---
 
-## 2. Step 1: Installation
+## 2. Step 1: Installation, Updates & Uninstallation
+
+`netprobe` supports **Portable Mode** (running from any folder with `./data/`) and **Installed Mode** in user space without administrator privileges:
+
+- **Windows:** `%LOCALAPPDATA%\Netprobe` (launcher in `%LOCALAPPDATA%\Netprobe\bin\netprobe.cmd`, registered in `HKCU\Environment` `PATH`).
+- **Linux / macOS:** `~/.local/share/netprobe` (launcher in `~/.local/bin/netprobe`).
 
 ```bash
 git clone https://github.com/isora-cloud-group/netprobe.git
 cd netprobe
 pip install -r requirements.txt
+# (pyproject.toml and uv.lock are the source of truth; requirements.txt is kept synchronized)
+```
+
+Install or update from CLI (or press **`N`** in the Portable TUI):
+
+```bash
+python -m netprobe --install          # Stops active processes, backs up prior code to releases/v<old>/
+python -m netprobe --install-status   # Shows mode, install path, version, PATH status, and data/ path
+python -m netprobe --uninstall        # Removes binaries/.venv and PATH entry (ALWAYS preserves data/ and logs)
 ```
 
 Verify the installation:
@@ -45,11 +59,27 @@ python -m netprobe --version
 python -m netprobe --audit
 ```
 
+### CLI Flags Reference
+
+| Flag | Description |
+| :--- | :--- |
+| `--once` | Run one probe cycle, print status, and exit. |
+| `--list-interfaces` | List detected IPv4 network adapters and exit. |
+| `-i`, `--interfaces SPEC` | Probe specific adapters simultaneously (`wan`, `all`, `default`, or comma-separated names). |
+| `--lang {auto,en,es}` | Override UI language. |
+| `--config PATH` / `--log PATH` | Override `data/config.json` or `data/logs/outages.csv` paths. |
+| `--daemon` | Run headless monitoring daemon (`data/netprobe.pid`, `data/daemon.json`, `data/logs/daemon.log`). |
+| `--attach` / `--attach-alert` | Attach the TUI to a running background daemon (normal or alert-focused). |
+| `--stop-daemon` | Stop the running background daemon and exit. |
+| `--install` / `--uninstall` / `--install-status` | Manage user-space installation (`releases/` backup on update, `data/` preserved on uninstall). |
+| `--reset` | Reset `data/config.json` to factory defaults (keeps `data/logs/`). |
+| `--audit` / `--decompile DIR` | Read-only AST/bytecode parity audit or source/disassembly export. |
+
 ---
 
-## 3. Step 2: Configuration (`config.json`)
+## 3. Step 2: Configuration (`data/config.json`)
 
-On first run, `netprobe` creates `config.json` with safe defaults:
+On first run, `netprobe` creates `data/config.json` (and auto-migrates legacy root `config.json`, `.netprobe.key`, and `logs/` if present):
 
 ```json
 {
@@ -86,11 +116,13 @@ Start the live dashboard:
 python -m netprobe
 ```
 
-- Press **`A`** to open the unified **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Type: Service/Internet`, `Mute`, `Interfaces`). Use **`Space`** to toggle options or open the active-interfaces submenu, and **`Enter`** to save from any field.
-- Press **`E`** to **Edit Host** (all `Service`, `Internet`, and `DNS` targets in one list) and **`D`** to remove a custom `Service` site.
-- Press **`H`** to open the live-updating **Event History** (`logs/outages.csv`) with `Date`, `Time`, `TZ`, `Interface`, `Mode`, `Target`, `Proto`, `Host`, `Port`, `Event / Status`, **`[O]`** to open in the OS default editor (with a fallback path modal on error), and **`[C]`** to archive to `logs/outages_<start>_a_<end>.csv` and start a clean log.
-- Press **`P`** to toggle **VPN Mode** (`Direct` vs `VPN` thresholds) and **`X`** (or `--reset`) to reset `config.json` to factory defaults while preserving `logs/`.
-- Press **`B`** to toggle between **Continuity** and **Events**, **`M`** to mute audio, **`V`** to toggle the solid header **Visual Alert**, **`L`** to switch `EN`/`ES`, **`C`** for credits, **`?`** in narrow terminals (`< 70` cols compact sidecar mode) for the quick menu, and **`Q`** to quit.
+- Press **`T`** to open the unified **Targets** manager (`Service`, `Internet`, and `System DNS`) with **Add target** and contextual **Edit** / **Delete** popovers.
+- Press **`B`** to open **Alarm Configuration** (`Alarm Mode: EVENTS/CONTINUITY` with `ⓘ` help, `Sound alert`, `Visual alert`; saved as a silent draft).
+- Press **`H`** to open the live-updating **Event History** (`data/logs/outages.csv`, preserving horizontal scroll `scroll_x` on live refresh) with **`[O]`** to open in the OS default editor and **`[C]`** to archive to `data/logs/outages_<start>_a_<end>.csv`.
+- Press **`P`** to toggle **VPN active?** (`Direct` vs `VPN` thresholds) and **`X`** (or `--reset`) to reset `data/config.json` while preserving `data/logs/`.
+- Press **`G`** to switch to **Background Daemon Mode** (`netprobe/core/daemon.py`). When closing an attached TUI (`Q`), choose **Return to background** (keeps monitoring active) or **Stop monitoring and exit**. If an outage occurs while detached, Netprobe automatically reopens a maximized terminal window (`--attach-alert`) directly without `powershell.exe` startup delays.
+- Press **`M`** to mute **Sound alert**, **`V`** to toggle the **Visual Alert** (which replaces the top logo during outages with a 0.5 s blinking full-width banner: red `#ff3b30` for interface/network outages, yellow `#ffcc00` for service-only outages, with `#000000` black text), **`L`** to switch `EN`/`ES`, **`C`** for credits/uninstall, **`N`** to install in Portable Mode, **`F1`/`?`** for help, and **`Q`** to quit.
+- **Transparent Background & Adaptive Theme:** Main dashboard surfaces adapt automatically to dark or light terminals (`netprobe-dark` / `netprobe-light`) while keeping modals and popovers solid for high contrast.
 
 ---
 

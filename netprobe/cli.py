@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 
 from netprobe.audio import AudioEngine
-from netprobe.audit import emit_windows_version_info, run_audit, run_decompile
 from netprobe.core.daemon import (
     DaemonClientMonitor,
     NetprobeDaemon,
@@ -37,6 +36,17 @@ from netprobe.models import (
     resolve_language,
     tr,
 )
+
+
+def _confirm_prompt(prompt: str, cli_lang: str) -> bool:
+    """Ask a Y/N confirmation prompt safely, returning False on EOF or Ctrl+C."""
+    suffix = " [s/N]: " if cli_lang == "es" else " [y/N]: "
+    try:
+        ans = input(prompt + suffix).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return ans in ("s", "si", "sí", "y", "yes")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -130,12 +140,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"netprobe {VERSION}")
     args = parser.parse_args(argv)
+    cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
 
     if args.version_info_path is not None:
+        from netprobe.audit import emit_windows_version_info
+
         return emit_windows_version_info(args.version_info_path)
     if args.audit:
+        from netprobe.audit import run_audit
+
         return run_audit()
     if args.decompile_dir is not None:
+        from netprobe.audit import run_decompile
+
         return run_decompile(args.decompile_dir)
     if args.install_status:
         st = get_install_status(base_dir=base)
@@ -148,14 +165,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"data_dir: {st['data_dir']}")
         return 0
     if args.install:
-        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         st = get_install_status(base_dir=base)
         if st["installed"]:
             old_v = st["installed_version"] or "unknown"
             prompt = tr(cli_lang, "inst_confirm_replace", old=old_v, new=VERSION)
-            suffix = " [s/N]: " if cli_lang == "es" else " [y/N]: "
-            ans = input(prompt + suffix).strip().lower()
-            if ans not in ("s", "si", "sí", "y", "yes"):
+            if not _confirm_prompt(prompt, cli_lang):
                 print(tr(cli_lang, "msg_cancelled"))
                 return 0
         try:
@@ -166,48 +180,51 @@ def main(argv: list[str] | None = None) -> int:
         print(tr(cli_lang, "inst_done", new=VERSION, dest=res["install_dir"]))
         return 0
     if args.uninstall:
-        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         st = get_install_status(base_dir=base)
         prompt = tr(cli_lang, "uninst_confirm", dest=st["install_dir"], data_dir=st["data_dir"])
-        suffix = " [s/N]: " if cli_lang == "es" else " [y/N]: "
-        ans = input(prompt + suffix).strip().lower()
-        if ans not in ("s", "si", "sí", "y", "yes"):
+        if not _confirm_prompt(prompt, cli_lang):
             print(tr(cli_lang, "msg_cancelled"))
             return 0
-        res = uninstall_netprobe()
+        try:
+            res = uninstall_netprobe()
+        except Exception as exc:
+            print(tr(cli_lang, "inst_err", detail=exc))
+            return 1
         print(tr(cli_lang, "uninst_done", data_path=res["data_dir"]))
         return 0
     if args.stop_daemon:
-        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         st = cleanup_stale_daemon_files(data_dir)
         if st is None:
             print(tr(cli_lang, "daemon_not_running"))
             return 1
-        ipc_request(int(st["port"]), str(st["token"]), "stop_daemon", timeout_s=2.0)
+        try:
+            resp = ipc_request(int(st["port"]), str(st["token"]), "stop_daemon", timeout_s=2.0)
+        except (OSError, ValueError):
+            print(tr(cli_lang, "daemon_not_running"))
+            return 1
+        if not resp.get("ok"):
+            print(tr(cli_lang, "daemon_not_running"))
+            return 1
         print(tr(cli_lang, "daemon_stopped_msg"))
         return 0
     if args.reset:
-        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         prompt_cfg = (
-            "¿Restablecer config.json a los valores de fábrica? [s/N]: "
+            "¿Restablecer config.json a los valores de fábrica?"
             if cli_lang == "es"
-            else "Reset config.json to factory defaults? [y/N]: "
+            else "Reset config.json to factory defaults?"
         )
-        ans_cfg = input(prompt_cfg).strip().lower()
-        if ans_cfg not in ("s", "si", "sí", "y", "yes"):
-            print("Cancelado." if cli_lang == "es" else "Cancelled.")
+        if not _confirm_prompt(prompt_cfg, cli_lang):
+            print(tr(cli_lang, "msg_cancelled"))
             return 0
         err = save_config(args.config, copy.deepcopy(DEFAULT_CONFIG))
         if err:
             print(err)
             return 1
-        from netprobe.models import tr
         print(tr(cli_lang, "msg_reset_config"))
         return 0
     if args.list_interfaces:
         from netprobe.tui.widgets import _print_interfaces_table
 
-        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         return _print_interfaces_table(cli_lang)
 
     config, warnings = load_config(args.config)
@@ -243,19 +260,23 @@ def main(argv: list[str] | None = None) -> int:
 
     active_daemon = cleanup_stale_daemon_files(data_dir) if not args.once else None
     if (args.attach or args.attach_alert) and active_daemon is None:
-        cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
         print(tr(cli_lang, "daemon_not_running"))
         return 1
 
     if active_daemon is not None and not args.once:
         audio_cli = AudioEngine(check_on_init=True)
-        proxy = DaemonClientMonitor(
-            int(active_daemon["port"]),
-            str(active_daemon["token"]),
-            args.config,
-            logger,
-            audio_cli,
-        )
+        try:
+            proxy = DaemonClientMonitor(
+                int(active_daemon["port"]),
+                str(active_daemon["token"]),
+                args.config,
+                logger,
+                audio_cli,
+                auto_attach=False,
+            )
+        except (OSError, ValueError, RuntimeError):
+            print(tr(cli_lang, "daemon_not_running"))
+            return 1
         if args.lang is not None:
             proxy.language = resolve_language(args.lang)
         from netprobe.tui.app import run_tui

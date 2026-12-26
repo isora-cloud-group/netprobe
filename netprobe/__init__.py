@@ -16,7 +16,58 @@
 
 from __future__ import annotations
 
+import ctypes
+import locale
+import os
+import sys
 from typing import Any
+
+_ATTACH_SPLASH_EMITTED = False
+
+
+def _detect_splash_lang() -> str:
+    for idx, arg in enumerate(sys.argv):
+        if arg in ("--lang", "-l") and idx + 1 < len(sys.argv):
+            val = sys.argv[idx + 1].strip().lower()
+            if val in ("es", "en"):
+                return val
+        if arg.startswith("--lang="):
+            val = arg.split("=", 1)[1].strip().lower()
+            if val in ("es", "en"):
+                return val
+    if os.name == "nt":
+        try:
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            if (lang_id & 0xFF) == 0x0A:
+                return "es"
+        except Exception:
+            pass
+    loc = (locale.getlocale()[0] or os.environ.get("LANG", "")).lower()
+    return "es" if loc.startswith("es") else "en"
+
+
+def _emit_attach_alert_splash() -> None:
+    """Set the Windows/terminal console title immediately on --attach-alert without printing plain text."""
+    global _ATTACH_SPLASH_EMITTED
+    if _ATTACH_SPLASH_EMITTED or "--attach-alert" not in sys.argv:
+        return
+    _ATTACH_SPLASH_EMITTED = True
+    lang = _detect_splash_lang()
+    title = "Netprobe — ALERTA DE RED" if lang == "es" else "Netprobe — NETWORK ALERT"
+    if os.name == "nt":
+        try:
+            ctypes.windll.kernel32.SetConsoleTitleW(title)
+        except Exception:
+            pass
+    try:
+        if sys.stdout and sys.stdout.isatty():
+            sys.stdout.write(f"\x1b]0;{title}\x07")
+            sys.stdout.flush()
+    except OSError:
+        pass
+
+
+_emit_attach_alert_splash()
 
 from netprobe.audio import AudioEngine, is_audio_available, play_tone
 from netprobe.audit import (

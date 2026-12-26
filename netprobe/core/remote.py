@@ -27,6 +27,7 @@ from netprobe.models import VERSION, TargetState, validate_host, validate_port
 
 _ENC_PREFIX = "enc:v1:"
 _PBKDF2_ITERS = 100_000
+_MAX_HTTP_BODY = 2 * 1024 * 1024
 CONNECTIONS_LOG_FILENAME = "connections_history.jsonl"
 _RE_MAC = re.compile(r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
 
@@ -35,6 +36,10 @@ def lookup_arp_mac(ip: str) -> str:
     """Best-effort local ARP lookup for LAN client MAC address (no shell=True); returns '—' if unavailable."""
     clean_ip = ip.strip()
     if not clean_ip or clean_ip in ("127.0.0.1", "::1", "localhost"):
+        return "—"
+    try:
+        ipaddress.ip_address(clean_ip)
+    except ValueError:
         return "—"
     try:
         cmd = ["arp", "-a", clean_ip] if os.name == "nt" else ["arp", "-n", clean_ip]
@@ -553,6 +558,11 @@ class RemoteStatusServer:
         if cached is not None:
             return cached
         mac = lookup_arp_mac(client_ip)
+        if len(self._mac_cache) >= 512:
+            try:
+                self._mac_cache.pop(next(iter(self._mac_cache)))
+            except StopIteration:
+                pass
         self._mac_cache[client_ip] = mac
         return mac
 
@@ -575,6 +585,13 @@ class RemoteStatusServer:
             return
         is_new = False
         with self._clients_lock:
+            if len(self._clients) > 256:
+                stale_keys = [
+                    k for k, v in self._clients.items()
+                    if (now_mono - float(v.get("last_seen_mono", 0.0))) > 3600.0
+                ]
+                for k in stale_keys:
+                    self._clients.pop(k, None)
             prev = self._clients.get(client_ip)
             if prev is None or (now_mono - float(prev.get("last_seen_mono", 0.0))) > 30.0:
                 is_new = True
@@ -614,6 +631,7 @@ class RemoteStatusServer:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -810,7 +828,10 @@ def fetch_remote_status(
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw_bytes = resp.read(_MAX_HTTP_BODY + 1)
+            if len(raw_bytes) > _MAX_HTTP_BODY:
+                return False, "cli_err_invalid", "payload too large", None
+            raw = raw_bytes.decode("utf-8", errors="replace")
             data = json.loads(raw)
             if not isinstance(data, dict) or "interfaces" not in data:
                 return False, "cli_err_invalid", "invalid payload", None

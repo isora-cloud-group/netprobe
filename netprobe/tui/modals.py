@@ -15,7 +15,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, DataTable, Input, LoadingIndicator, SelectionList, Static
+from textual.widgets import Button, Checkbox, DataTable, Input, LoadingIndicator, OptionList, Select, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
 from netprobe.core.engine import ContinuityMonitor
@@ -163,7 +163,7 @@ class ModalNavMixin(ModalScreen[_ModalT]):
         if not vertical_nav or event.key not in ("up", "down"):
             return False
         focused = self.focused
-        if isinstance(focused, VerticalScroll):
+        if isinstance(focused, (VerticalScroll, OptionList, Select)):
             return False
         if isinstance(focused, DataTable):
             if event.key == "down":
@@ -171,11 +171,13 @@ class ModalNavMixin(ModalScreen[_ModalT]):
                     focused.cursor_row is not None and focused.cursor_row >= max(0, focused.row_count - 1)
                 ):
                     event.stop()
+                    event.prevent_default()
                     self.focus_next()
                     return True
             elif event.key == "up":
                 if focused.row_count == 0 or focused.cursor_row == 0:
                     event.stop()
+                    event.prevent_default()
                     self.focus_previous()
                     return True
             return False
@@ -185,15 +187,18 @@ class ModalNavMixin(ModalScreen[_ModalT]):
                     focused.highlighted is not None and focused.highlighted >= max(0, focused.option_count - 1)
                 ):
                     event.stop()
+                    event.prevent_default()
                     self.focus_next()
                     return True
             elif event.key == "up":
                 if focused.option_count == 0 or focused.highlighted == 0:
                     event.stop()
+                    event.prevent_default()
                     self.focus_previous()
                     return True
             return False
         event.stop()
+        event.prevent_default()
         if event.key == "down":
             self.focus_next()
         else:
@@ -859,24 +864,33 @@ class CreditsModal(ModalNavMixin[str | None]):
                     self.lang,
                     "path_registered" if self.install_status.get("path_registered") else "path_not_registered",
                 )
+                inst_dir = str(self.install_status.get("install_dir") or "").strip()
                 yield Static(
-                    tr(
-                        self.lang,
-                        "credits_install_info",
-                        path=self.install_status.get("install_dir", ""),
-                        path_st=path_st,
-                    ),
+                    tr(self.lang, "credits_install_info", path=inst_dir, path_st=path_st)
+                    if inst_dir
+                    else f"{tr(self.lang, 'inst_mode_installed')} · PATH: {path_st}",
                     classes="credits-muted",
                 )
-            with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
-                if is_installed:
+            if is_installed and (self.app.size.width or 80) < 68:
+                with Horizontal(classes="modal-btn-bar modal-btn-row-top"):
+                    yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
                     yield Button(tr(self.lang, "uninst_btn"), id="btn-uninstall", classes="modal-btn btn-danger")
-                yield Button(
-                    _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
-                    id="btn-close",
-                    classes="modal-btn btn-primary",
-                )
+                with Horizontal(classes="modal-btn-bar modal-btn-row-bottom"):
+                    yield Button(
+                        _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
+                        id="btn-close",
+                        classes="modal-btn btn-primary",
+                    )
+            else:
+                with Horizontal(classes="modal-btn-bar"):
+                    yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
+                    if is_installed:
+                        yield Button(tr(self.lang, "uninst_btn"), id="btn-uninstall", classes="modal-btn btn-danger")
+                    yield Button(
+                        _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
+                        id="btn-close",
+                        classes="modal-btn btn-primary",
+                    )
 
     def on_mount(self) -> None:
         self.query_one("#btn-close", Button).focus()
@@ -1148,7 +1162,7 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
             yield Static("", id="form-error", classes="modal-error")
             yield Static(tr(self.lang, "form_help"), classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[Enter]", tr(self.lang, "btn_save")), id="btn-save", classes="modal-btn btn-primary")
+                yield Button(tr(self.lang, "btn_save"), id="btn-save", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
     def on_mount(self) -> None:
@@ -1204,7 +1218,7 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
                     raise ValueError(tr(self.lang, "form_err_port", port=port_raw))
                 port = int(port_raw)
         except ValueError as exc:
-            err_lbl.update(Text(f"[FAIL] {exc}", style=f"bold {THEME_ERR}"))
+            err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {exc}", style=f"bold {THEME_ERR}"))
             return
 
         if self.form_mode == "edit_ref":
@@ -1226,7 +1240,7 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
                 mute_when_internet_down=self.mute_val, interfaces=self.sel_ifaces,
             )
         if not ok:
-            err_lbl.update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
+            err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
             return
         self.dismiss((True, msg))
 
@@ -1245,24 +1259,31 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        self._save()
+        self.focus_next()
 
     def on_key(self, event: events.Key) -> None:
-        if event.key in ("left", "right") and handle_modal_btn_left_right(self, event.key):
-            event.stop()
+        focused = self.focused
+        if event.key in ("left", "right") and isinstance(focused, Button):
+            bid = focused.id or ""
+            if bid == "btn-method":
+                event.stop()
+                self._toggle_method()
+                return
+            elif bid == "btn-type":
+                event.stop()
+                self._toggle_type()
+                return
+        if self.handle_common_nav(event):
             return
         if event.key == "escape":
             event.stop()
             self.dismiss(None)
             return
         if event.key == "enter":
-            event.stop()
-            if isinstance(self.focused, Button) and self.focused.id == "btn-cancel":
-                self.dismiss(None)
-            else:
-                self._save()
+            if isinstance(focused, Checkbox):
+                event.stop()
+                focused.toggle()
             return
-        focused = self.focused
         if event.key == "space" and isinstance(focused, Button):
             bid = focused.id or ""
             if bid == "btn-method":
@@ -1274,14 +1295,6 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
             elif bid == "btn-ifaces":
                 event.stop()
                 self._open_ifaces_picker()
-        elif event.key in ("left", "right") and isinstance(focused, Button):
-            bid = focused.id or ""
-            if bid == "btn-method":
-                event.stop()
-                self._toggle_method()
-            elif bid == "btn-type":
-                event.stop()
-                self._toggle_type()
 
 
 class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
@@ -1318,7 +1331,7 @@ class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
             yield Static("", id="dns-error", classes="modal-error")
             yield Static(tr(self.lang, "form_help"), classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[Enter]", tr(self.lang, "btn_save")), id="btn-save", classes="modal-btn btn-primary")
+                yield Button(tr(self.lang, "btn_save"), id="btn-save", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
@@ -1330,7 +1343,7 @@ class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
         srv = self.query_one("#inp-dns-server", Input).value.strip()
         ok, msg = self.monitor.update_dns_settings(self.dns_enabled, dom, srv)
         if not ok:
-            self.query_one("#dns-error", Static).update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
+            self.query_one("#dns-error", Static).update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
             return
         self.dismiss((True, msg))
 
@@ -1343,7 +1356,7 @@ class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        self._save()
+        self.focus_next()
 
     def on_key(self, event: events.Key) -> None:
         if self.handle_common_nav(event):
@@ -1351,12 +1364,9 @@ class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
         if event.key == "escape":
             event.stop()
             self.dismiss(None)
-        elif event.key == "enter":
+        elif event.key == "enter" and isinstance(self.focused, Checkbox):
             event.stop()
-            if isinstance(self.focused, Button) and self.focused.id == "btn-cancel":
-                self.dismiss(None)
-            else:
-                self._save()
+            self.focused.toggle()
 
 
 class DeleteTargetConfirmModal(ModalNavMixin[bool]):
@@ -1778,7 +1788,7 @@ class HistoryModal(ModalNavMixin[None]):
     def on_mount(self) -> None:
         self._compact_cols = self.app.size.width < 110
         self._setup_columns()
-        self._reload_if_changed(force=True)
+        self.call_after_refresh(lambda: self._reload_if_changed(force=True) if self.is_mounted else None)
         self._poll_timer = self.set_interval(0.5, self._poll_file)
 
     def on_unmount(self) -> None:
@@ -1897,8 +1907,10 @@ class HistoryModal(ModalNavMixin[None]):
 
     def _render_rows(self) -> None:
         tbl = self.query_one("#history-table", DataTable)
-        saved_scroll_y = tbl.scroll_y
+        saved_scroll_x = float(tbl.scroll_x)
+        saved_scroll_y = float(tbl.scroll_y)
         saved_cursor = tbl.cursor_row or 0
+        saved_col = tbl.cursor_column or 0
         display_rows = list(self._rows)
         if self._sort_col:
             sort_k = self._sort_col
@@ -1914,10 +1926,19 @@ class HistoryModal(ModalNavMixin[None]):
         else:
             tbl.add_rows([self._format_row_cells(row) for row in display_rows])
 
-        # Preserve scroll position when user has scrolled away from the top.
+        # Preserve vertical cursor/scroll and horizontal scroll_x across live refreshes.
         if saved_scroll_y > 0 and display_rows:
-            tbl.move_cursor(row=min(saved_cursor, len(display_rows) - 1))
-            tbl.scroll_to(y=saved_scroll_y, animate=False)
+            tbl.move_cursor(row=min(saved_cursor, len(display_rows) - 1), column=saved_col, scroll=False)
+        if saved_scroll_x > 0 or saved_scroll_y > 0:
+            tx = saved_scroll_x if saved_scroll_x > 0 else None
+            ty = saved_scroll_y if saved_scroll_y > 0 else None
+            tbl.scroll_to(x=tx, y=ty, animate=False)
+
+            def _restore_scroll() -> None:
+                if self.is_mounted:
+                    tbl.scroll_to(x=tx, y=ty, animate=False)
+
+            self.call_after_refresh(_restore_scroll)
 
         self._update_title()
 
@@ -2126,7 +2147,7 @@ class ServerConfigModal(ModalNavMixin[tuple[str, str, str] | None]):
         err_lbl = self.query_one("#srv-error", Static)
         err_lbl.display = False
         if not port_raw.isdigit() or not validate_port(int(port_raw)):
-            err_lbl.update(Text(f"[FAIL] {tr(self.lang, 'form_err_port', port=port_raw)}", style=f"bold {THEME_ERR}"))
+            err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {tr(self.lang, 'form_err_port', port=port_raw)}", style=f"bold {THEME_ERR}"))
             err_lbl.display = True
             return
         port_int = int(port_raw)
@@ -2171,7 +2192,7 @@ class ServerConfigModal(ModalNavMixin[tuple[str, str, str] | None]):
                 return
             ok, msg, gen_tok, kind = res
             if not ok:
-                err_lbl.update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
+                err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
                 err_lbl.display = True
                 return
             self.dismiss((kind, msg, gen_tok or self._regen_token))
@@ -2493,7 +2514,7 @@ class ServerManagerModal(ModalNavMixin[None]):
                 return
             ok, msg, stopped = res
             if not ok:
-                err_lbl.update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
+                err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
                 err_lbl.display = True
                 return
             self._refresh_table(keep_row=cur)
@@ -2630,11 +2651,11 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
         err_lbl = self.query_one("#cli-error", Static)
         err_lbl.display = False
         if not validate_host(host):
-            err_lbl.update(Text(f"[FAIL] {tr(self.lang, 'msg_invalid_host_port')}", style=f"bold {THEME_ERR}"))
+            err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {tr(self.lang, 'msg_invalid_host_port')}", style=f"bold {THEME_ERR}"))
             err_lbl.display = True
             return
         if not port_raw.isdigit() or not validate_port(int(port_raw)):
-            err_lbl.update(Text(f"[FAIL] {tr(self.lang, 'form_err_port', port=port_raw)}", style=f"bold {THEME_ERR}"))
+            err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {tr(self.lang, 'form_err_port', port=port_raw)}", style=f"bold {THEME_ERR}"))
             err_lbl.display = True
             return
         port_int = int(port_raw)
@@ -2653,7 +2674,7 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
                 return
             ok, msg, snap = res
             if not ok:
-                err_lbl.update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
+                err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
                 err_lbl.display = True
                 return
             self.dismiss(("connected", msg, snap))
@@ -2917,7 +2938,7 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
         self.query_one("#conn-hist-toast", Static).display = False
         self._compact_cols = self.app.size.width < 110
         self._setup_columns()
-        self._reload_if_changed(force=True)
+        self.call_after_refresh(lambda: self._reload_if_changed(force=True) if self.is_mounted else None)
         self._poll_timer = self.set_interval(0.5, self._poll_file)
 
     def on_unmount(self) -> None:
@@ -3083,8 +3104,10 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
 
     def _render_rows(self) -> None:
         tbl = self.query_one("#conn-hist-table", DataTable)
-        saved_scroll_y = tbl.scroll_y
+        saved_scroll_x = float(tbl.scroll_x)
+        saved_scroll_y = float(tbl.scroll_y)
         saved_cursor = tbl.cursor_row or 0
+        saved_col = tbl.cursor_column or 0
         display_rows = list(self._rows)
         if self._sort_col:
             sort_k = self._sort_col
@@ -3100,8 +3123,17 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
             tbl.add_rows([self._format_row_cells(r) for r in display_rows])
 
         if saved_scroll_y > 0 and display_rows:
-            tbl.move_cursor(row=min(saved_cursor, len(display_rows) - 1))
-            tbl.scroll_to(y=saved_scroll_y, animate=False)
+            tbl.move_cursor(row=min(saved_cursor, len(display_rows) - 1), column=saved_col, scroll=False)
+        if saved_scroll_x > 0 or saved_scroll_y > 0:
+            tx = saved_scroll_x if saved_scroll_x > 0 else None
+            ty = saved_scroll_y if saved_scroll_y > 0 else None
+            tbl.scroll_to(x=tx, y=ty, animate=False)
+
+            def _restore_scroll() -> None:
+                if self.is_mounted:
+                    tbl.scroll_to(x=tx, y=ty, animate=False)
+
+            self.call_after_refresh(_restore_scroll)
 
         self._update_title()
 
