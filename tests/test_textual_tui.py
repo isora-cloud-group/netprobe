@@ -20,7 +20,7 @@ from netprobe.core import probes
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.logging_csv import OutageLogger, save_config
 from netprobe.models import DEFAULT_CONFIG, CheckResult, NetworkInterface
-from netprobe.tui.modals import ActiveInterfacesModal, HistoryModal, HostFormModal, QuickMenuModal
+from netprobe.tui.modals import ActiveInterfacesModal, HistoryModal, HostFormModal, InterfacesModal, QuickMenuModal
 from netprobe.tui.textual_app import NetprobeApp
 
 
@@ -132,11 +132,10 @@ def test_config_generation_discards_stale_in_flight_results(tmp_path: Path) -> N
     assert all(r.status == "STARTING" for r in mon.references)
 
 
-def test_vpn_redirected_suppresses_global_outage_alarm(tmp_path: Path) -> None:
+def test_vpn_selected_interfaces_down_still_triggers_alarm_like_v1_3(tmp_path: Path) -> None:
     now_box = [100.0]
 
     def checker(h, p, m, t, iface=None):
-        # Physical NIC fails; OS default (iface is None) succeeds!
         if iface is None or iface.name == "default":
             return CheckResult("OPEN", 22.0, "")
         return CheckResult("NO_RESPONSE", None, "no response")
@@ -149,10 +148,9 @@ def test_vpn_redirected_suppresses_global_outage_alarm(tmp_path: Path) -> None:
     )
     mon.run_cycle()
     snap = mon.get_snapshot()
-    assert snap["vpn_redirected"] is True
-    assert snap["internet_status"] == "UP"
-    assert snap["flash"] is None
-    assert not any(ev == "INTERNET_DOWN" for ev, _p in audio.events)
+    assert snap["internet_status"] == "DOWN"
+    assert snap["flash"] == "DOWN"
+    assert ("INTERNET_DOWN", False) in audio.events
 
 
 def test_site_only_outage_emits_site_down_continuity_pulse(tmp_path: Path) -> None:
@@ -299,5 +297,209 @@ def test_textual_host_form_strict_space_vs_enter(tmp_path: Path) -> None:
             assert len(mon.config["custom_sites"]) == 1
             assert mon.config["custom_sites"][0]["host"] == "1.1.1.1"
             assert mon.config["custom_sites"][0]["name"] == "CF"
+
+    asyncio.run(_run())
+
+
+def test_textual_rapid_interface_switch_no_duplicate_ids(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mon, _audio = _make_monitor(
+            tmp_path,
+            discover_fn=lambda: [
+                NetworkInterface(name="Ethernet 2", ipv4="192.168.1.10", gateway="192.168.1.1", connected=True),
+                NetworkInterface(name="Wi-Fi", ipv4="192.168.1.20", gateway="192.168.1.1", connected=True),
+            ],
+        )
+        mon.set_interfaces(["Ethernet 2", "Wi-Fi"])
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            assert app.query_one("#iface-card-0").display is True
+            assert app.query_one("#iface-card-1").display is True
+
+            # Rapidly switch to 1 interface, back to 2, then 1 in the same tick (no DuplicateIds)
+            mon.set_interfaces(["default"])
+            app._snap = mon.get_snapshot()
+            app._refresh_ui()
+            mon.set_interfaces(["Ethernet 2", "Wi-Fi"])
+            app._snap = mon.get_snapshot()
+            app._refresh_ui()
+            await pilot.pause()
+            assert app.query_one("#iface-card-0").display is True
+            assert app.query_one("#iface-card-1").display is True
+
+            mon.set_interfaces(["default"])
+            app._snap = mon.get_snapshot()
+            app._refresh_ui()
+            await pilot.pause()
+            assert app.query_one("#iface-card-0").display is True
+            assert app.query_one("#iface-card-1").display is False
+
+    asyncio.run(_run())
+
+
+def test_audio_gapless_sequence_wav_and_exact_duration() -> None:
+    import io
+    import wave
+    from netprobe.audio import _generate_sequence_wav
+    from netprobe.models import TONES
+
+    steps = TONES["INTERNET_DOWN"]
+    wav_bytes = _generate_sequence_wav(steps, waveform="triangle")
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        dur_ms = (wf.getnframes() / wf.getframerate()) * 1000.0
+    expected_ms = sum(d for _f, d in steps)
+    assert abs(dur_ms - expected_ms) <= 5.0
+
+
+def test_textual_vpn_selected_down_matches_v1_3_alert_and_visual_banner(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+
+    async def _run() -> None:
+        now_box = [100.0]
+
+        def checker_down(h, p, m, t, iface=None):
+            if iface is None or iface.name == "default":
+                return CheckResult("OPEN", 20.0, "")
+            return CheckResult("NO_RESPONSE", None, "no response")
+
+        mon, audio = _make_monitor(
+            tmp_path,
+            checker_fn=checker_down,
+            config_overrides={"vpn_mode": True, "visual_mode": True, "interfaces": ["Ethernet 2", "Wi-Fi"], "language": "es"},
+            clock_fn=lambda: now_box[0],
+            discover_fn=lambda: [
+                NetworkInterface(name="Ethernet 2", ipv4="192.168.0.67", gateway="192.168.0.1", connected=True),
+                NetworkInterface(name="Wi-Fi", ipv4="192.168.0.88", gateway="192.168.0.1", connected=True),
+            ],
+        )
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            # Selected interfaces down -> ALERTA DE RED + [FAIL] + alert-down banner + audio (v1.3.0 rule)
+            buf = io.StringIO()
+            Console(file=buf, width=112, force_terminal=False).print(app._build_diag_bar())
+            diag_txt = buf.getvalue()
+            assert "ALERTA DE RED: 2/2 INTERFACES CAÍDAS" in diag_txt
+            assert "[FAIL]" in diag_txt
+            assert "[VPN]" not in diag_txt
+            assert app.query_one("#shell-header").has_class("alert-down")
+            assert "CAÍDA DE RED" in str(app.query_one("#header-alert-text").render())
+            assert ("INTERNET_DOWN", False) in audio.events
+
+            # No double '))' in chart title
+            buf2 = io.StringIO()
+            Console(file=buf2, width=112, force_terminal=False).print(app._iface_cards[0].render())
+            assert "))" not in buf2.getvalue()
+
+            # Continuity pulse fires on subsequent cycles
+            now_box[0] = 110.0
+            mon.run_cycle()
+            assert ("CONTINUITY_PULSE", True) in audio.events
+
+    asyncio.run(_run())
+
+
+def test_textual_native_checkbox_and_selection_lists(tmp_path: Path) -> None:
+    from textual.widgets import Checkbox, SelectionList
+
+    async def _run() -> None:
+        mon, _audio = _make_monitor(
+            tmp_path,
+            discover_fn=lambda: [
+                NetworkInterface(name="Ethernet 2", ipv4="192.168.1.10", gateway="192.168.1.1", connected=True),
+                NetworkInterface(name="Wi-Fi", ipv4="192.168.1.20", gateway="192.168.1.1", connected=True),
+            ],
+        )
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 36)) as pilot:
+            # 1. InterfacesModal uses native SelectionList (#ifaces-sel)
+            await pilot.click("#hk-i")
+            await pilot.pause()
+            assert isinstance(app.screen, InterfacesModal)
+            sl = app.screen.query_one("#ifaces-sel", SelectionList)
+            assert sl.option_count == 3
+            await pilot.click("#btn-all")
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert len(mon.contexts) == 2
+
+            # 2. HostFormModal uses native Checkbox (#chk-mute) and ActiveInterfacesModal uses SelectionList (#si-list)
+            await pilot.click("#hk-a")
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+            chk = app.screen.query_one("#chk-mute", Checkbox)
+            assert chk.value is True
+            await pilot.click("#chk-mute")
+            await pilot.pause()
+            assert chk.value is False
+
+            await pilot.click("#inp-host")
+            await pilot.press("1", ".", "1", ".", "1", ".", "1")
+            await pilot.click("#btn-ifaces")
+            await pilot.pause()
+            assert isinstance(app.screen, ActiveInterfacesModal)
+            si_list = app.screen.query_one("#si-list", SelectionList)
+            assert si_list.option_count == 3
+            await pilot.press("down", "space", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+            await pilot.click("#btn-save")
+            await pilot.pause()
+            assert mon.config["custom_sites"][0]["mute_when_internet_down"] is False
+            assert mon.config["custom_sites"][0]["interfaces"] == ["Ethernet 2"]
+
+    asyncio.run(_run())
+
+
+def test_textual_braille_chart_and_edit_site_save(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+    from textual.widgets import Checkbox
+
+    async def _run() -> None:
+        mon, _audio = _make_monitor(
+            tmp_path,
+            config_overrides={
+                "custom_sites": [
+                    {
+                        "name": "Web",
+                        "host": "sandrapuerto.com",
+                        "port": 443,
+                        "method": "tcp",
+                        "mute_when_internet_down": True,
+                        "interfaces": [],
+                    }
+                ]
+            },
+        )
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            # Verify Braille chart renders Unicode Braille characters and left-aligned stats
+            chart = app._render_braille_chart([12.0, 150.0, None, 20.0], lang="es", chart_width=24, profile=mon.get_snapshot()["profile"])
+            buf = io.StringIO()
+            Console(file=buf, width=80, force_terminal=False).print(chart)
+            rendered = buf.getvalue()
+            assert any(0x2800 <= ord(ch) <= 0x28FF for ch in rendered)
+            assert "Mínimo:" in rendered
+
+            # Edit existing service via [E] -> EditPickerModal -> HostFormModal -> Guardar
+            await pilot.click("#hk-e")
+            await pilot.pause()
+            await pilot.click("#btn-pick")
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+            assert app.screen.query_one("#chk-mute", Checkbox).value is True
+            await pilot.click("#inp-name")
+            await pilot.press("end", " ", "2")
+            await pilot.click("#btn-save")
+            await pilot.pause()
+            assert mon.config["custom_sites"][0]["name"] == "Web 2"
 
     asyncio.run(_run())

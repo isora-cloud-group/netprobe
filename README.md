@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.4.0-beta.1` · Pre-release)
+### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.4.1-beta.1` · Pre-release)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -11,7 +11,7 @@
 
 > **«The continuity multimeter for your internet.»**
 >
-> ⚠️ **Pre-release (`v1.4.0-beta.1`):** This beta introduces the Textual TUI migration with full mouse support, isolated `.venv` launchers, and `core/` reliability fixes currently undergoing visual polish prior to `v1.4.0` stable.
+> ⚠️ **Pre-release (`v1.4.1-beta.1`):** This beta introduces the Textual TUI migration with full mouse support, continuous Braille latency charts, native `Checkbox`/`SelectionList`/`self.notify` UX, gapless WAV audio playback, isolated `.venv` launchers, and `core/` reliability fixes prior to `v1.4.x` stable.
 >
 > 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
 
@@ -40,7 +40,7 @@ flowchart LR
 - **Strict layer decoupling:** `cli -> tui -> core -> models`. Zero `rich` imports exist outside `netprobe/tui/`.
 - **False-alarm protection:** configurable debounce (`3` consecutive failures to go `DOWN`, `2` consecutive successes to recover) across multi-provider reference redundancy (`9.9.9.9`, `8.8.8.8`, `1.1.1.1`).
 - **Simultaneous multi-interface probing:** native IPv4 adapter discovery and socket binding (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux) with per-adapter RFC 1035 DNS queries.
-- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) supporting mouse clicks on bottom options and modal controls, wheel scrolling, and column-header sorting in `[H]` while keeping 100% of keyboard shortcuts.
+- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts, mouse clicks on bottom options/modals, wheel scrolling, and column-header sorting in `[H]` while keeping 100% of keyboard shortcuts.
 - **Isolated `.venv` Launchers:** `run.ps1`, `run.bat`, and `run.sh` automatically create `.venv/`, install `requirements.txt` when needed, and forward CLI flags without modifying global Python packages.
 - **Core Reliability & Security Fixes:** Unlocked VPN OS-default probing outside `self._lock`, `_config_generation` stale-probe discard, real `timeout_s` + literal-IPv4 fast path in bound `check_tcp`, atomic `.tmp` + `os.replace` writes, and `AudioEngine.clear_active()`.
 

@@ -13,7 +13,8 @@ from textual import events
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Input, Static
+from textual.widgets import Button, Checkbox, DataTable, Input, SelectionList, Static
+from textual.widgets.selection_list import Selection
 
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.models import (
@@ -46,6 +47,15 @@ def open_log_file_os(path: Path) -> str | None:
     except OSError as exc:
         return str(exc)
     return None
+
+
+def _btn_text(key_tag: str, desc: str = "") -> Text:
+    """Build a Rich Text button label so bracketed hotkeys are never stripped as markup."""
+    t = Text(no_wrap=True)
+    t.append(key_tag, style=f"bold {THEME_ACCENT}")
+    if desc:
+        t.append(f" {desc}", style=THEME_TEXT)
+    return t
 
 
 def _split_iso_date_time(ts_raw: str) -> tuple[str, str]:
@@ -82,7 +92,7 @@ class OpenErrorModal(ModalScreen[None]):
             yield Static(Text(self.file_path, style=f"bold {THEME_ACCENT}"), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[Enter / Esc] Volver" if self.lang == "es" else "[Enter / Esc] Back",
+                    _btn_text("[Enter / Esc]", "Volver" if self.lang == "es" else "Back"),
                     id="btn-back",
                     classes="modal-btn btn-primary",
                 )
@@ -115,12 +125,12 @@ class ArchiveConfirmModal(ModalScreen[bool]):
             yield Static(msg, classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[S / Enter] Archivar" if self.lang == "es" else "[Y / Enter] Archive",
+                    _btn_text("[S / Enter]" if self.lang == "es" else "[Y / Enter]", "Archivar" if self.lang == "es" else "Archive"),
                     id="btn-yes",
                     classes="modal-btn btn-primary",
                 )
                 yield Button(
-                    "[N / Esc] Cancelar" if self.lang == "es" else "[N / Esc] Cancel",
+                    _btn_text("[N / Esc]", "Cancelar" if self.lang == "es" else "Cancel"),
                     id="btn-no",
                     classes="modal-btn",
                 )
@@ -152,9 +162,9 @@ class VpnConfirmModal(ModalScreen[str]):
                 "actuales podrían reportar falsos positivos.\n"
                 "¿Cambiar temporalmente a Defecto(SO)?"
             )
-            lbl_yes = "[S / Enter] Usar Defecto(SO)"
-            lbl_keep = "[N] Mantener NICs"
-            lbl_cancel = "[Esc] Cancelar"
+            lbl_yes = _btn_text("[S / Enter]", "Usar Defecto(SO)")
+            lbl_keep = _btn_text("[N]", "Mantener NICs")
+            lbl_cancel = _btn_text("[Esc]", "Cancelar")
         else:
             title = "VPN Mode · Confirmation"
             body = (
@@ -162,9 +172,9 @@ class VpnConfirmModal(ModalScreen[str]):
                 "may report false positives.\n"
                 "Switch temporarily to Default(OS)?"
             )
-            lbl_yes = "[Y / Enter] Use Default(OS)"
-            lbl_keep = "[N] Keep NICs"
-            lbl_cancel = "[Esc] Cancel"
+            lbl_yes = _btn_text("[Y / Enter]", "Use Default(OS)")
+            lbl_keep = _btn_text("[N]", "Keep NICs")
+            lbl_cancel = _btn_text("[Esc]", "Cancel")
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title")
             yield Static(body, classes="modal-body-text")
@@ -206,12 +216,12 @@ class ResetConfirmModal(ModalScreen[bool]):
             yield Static(tr(self.lang, "reset_prompt"), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[S / Enter] Restablecer" if self.lang == "es" else "[Y / Enter] Reset",
+                    _btn_text("[S / Enter]" if self.lang == "es" else "[Y / Enter]", "Restablecer" if self.lang == "es" else "Reset"),
                     id="btn-reset",
                     classes="modal-btn btn-danger",
                 )
                 yield Button(
-                    "[Esc] Cancelar" if self.lang == "es" else "[Esc] Cancel",
+                    _btn_text("[Esc]", "Cancelar" if self.lang == "es" else "Cancel"),
                     id="btn-cancel",
                     classes="modal-btn",
                 )
@@ -254,9 +264,9 @@ class CreditsModal(ModalScreen[str | None]):
             yield Static(links, classes="credits-line")
             yield Static(f"© 2026 {AUTHOR}  ·  {LICENSE_ID}", classes="credits-muted")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(f"[X] {tr(self.lang, 'reset_label')}", id="btn-reset", classes="modal-btn btn-danger")
+                yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
                 yield Button(
-                    "[Esc / Enter] Volver" if self.lang == "es" else "[Esc / Enter] Back",
+                    _btn_text("[Esc / Enter]", "Volver" if self.lang == "es" else "Back"),
                     id="btn-close",
                     classes="modal-btn btn-primary",
                 )
@@ -318,10 +328,11 @@ class QuickMenuModal(ModalScreen[str | None]):
             yield Static(title, classes="modal-title")
             with VerticalScroll(classes="picker-scroll"):
                 for act, label in entries:
-                    yield Button(label, id=f"qm-{act}", classes="picker-row")
+                    tag, desc = label.split(" ", 1)
+                    yield Button(_btn_text(tag, desc), id=f"qm-{act}", classes="picker-row")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[Esc] Volver" if self.lang == "es" else "[Esc] Back",
+                    _btn_text("[Esc]", "Volver" if self.lang == "es" else "Back"),
                     id="qm-close",
                     classes="modal-btn btn-primary",
                 )
@@ -343,7 +354,7 @@ class QuickMenuModal(ModalScreen[str | None]):
 
 
 class ActiveInterfacesModal(ModalScreen[list[str]]):
-    """Non-destructive multi-select submenu listing ONLY currently active monitored interfaces."""
+    """Non-destructive multi-select submenu using native SelectionList for active interfaces."""
 
     def __init__(self, lang: str, choices: list[str], selected: list[str]) -> None:
         super().__init__()
@@ -351,86 +362,86 @@ class ActiveInterfacesModal(ModalScreen[list[str]]):
         self.choices = list(choices)
         self.selected_set = {x.lower() for x in selected if x.strip()}
         self._initial = list(selected)
-
-    def _row_label(self, idx: int) -> str:
-        if idx == 0:
-            chk = "x" if not self.selected_set else " "
-            lbl = "Todas las activas" if self.lang == "es" else "All active interfaces"
-            return f"[{chk}] {lbl}"
-        raw = self.choices[idx - 1]
-        chk = "x" if raw.lower() in self.selected_set else " "
-        disp = tr(self.lang, "iface_default_label") if raw == "default" else raw
-        return f"[{chk}] {disp}"
+        self._syncing = False
 
     def compose(self) -> ComposeResult:
-        title = "Asignar a Interfaces Activas" if self.lang == "es" else "Assign to Active Interfaces"
+        es = self.lang == "es"
+        title = "Asignar a Interfaces Activas" if es else "Assign to Active Interfaces"
         help_txt = (
-            "[↑/↓] Mover  [Espacio / Clic] Marcar  [Enter / Esc] Aplicar y volver"
-            if self.lang == "es"
-            else "[↑/↓] Move  [Space / Click] Toggle  [Enter / Esc] Apply & back"
+            "[↑/↓] Mover  [Espacio/Clic] Marcar  [Enter] Aplicar  [Esc] Cancelar"
+            if es
+            else "[↑/↓] Move  [Space/Click] Toggle  [Enter] Apply  [Esc] Cancel"
         )
+        all_lbl = "Todas las activas" if es else "All active interfaces"
+        selections: list[Selection[str]] = [
+            Selection(all_lbl, "__ALL__", not bool(self.selected_set)),
+        ]
+        for raw in self.choices:
+            disp = tr(self.lang, "iface_default_label") if raw == "default" else raw
+            selections.append(Selection(disp, raw, raw.lower() in self.selected_set))
+
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title")
-            with VerticalScroll(classes="picker-scroll"):
-                for i in range(1 + len(self.choices)):
-                    yield Button(self._row_label(i), id=f"si-{i}", classes="picker-row")
+            yield SelectionList(*selections, id="si-list", classes="modal-selection-list")
             yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[Enter] Aplicar" if self.lang == "es" else "[Enter] Apply",
+                    _btn_text("[Enter]", "Aplicar" if es else "Apply"),
                     id="si-apply",
                     classes="modal-btn btn-primary",
                 )
+                yield Button(
+                    _btn_text("[Esc]", "Cancelar" if es else "Cancel"),
+                    id="si-cancel",
+                    classes="modal-btn",
+                )
 
-    def _toggle_index(self, idx: int) -> None:
-        if idx == 0:
-            self.selected_set.clear()
-        elif 1 <= idx <= len(self.choices):
-            low = self.choices[idx - 1].lower()
-            if low in self.selected_set:
-                self.selected_set.discard(low)
-            else:
-                self.selected_set.add(low)
-        for i in range(1 + len(self.choices)):
-            btn = self.query_one(f"#si-{i}", Button)
-            btn.label = self._row_label(i)
+    def on_mount(self) -> None:
+        self.query_one("#si-list", SelectionList).focus()
+
+    def on_selection_list_selection_toggled(self, event: SelectionList.SelectionToggled[str]) -> None:
+        if self._syncing:
+            return
+        sl = self.query_one("#si-list", SelectionList)
+        val = event.selection.value
+        self._syncing = True
+        try:
+            if val == "__ALL__":
+                if "__ALL__" in sl.selected:
+                    for raw in self.choices:
+                        sl.deselect(raw)
+            elif val in sl.selected:
+                sl.deselect("__ALL__")
+            elif not sl.selected:
+                sl.select("__ALL__")
+        finally:
+            self._syncing = False
 
     def _result_list(self) -> list[str]:
-        if not self.selected_set:
+        sl = self.query_one("#si-list", SelectionList)
+        picked = [x for x in sl.selected if x != "__ALL__"]
+        if not picked:
             return []
-        active_low = {c.lower(): c for c in self.choices}
-        result = [active_low[x] for x in self.selected_set if x in active_low]
-        # Preserve any previously saved inactive interface assignments non-destructively.
+        active_low = {c.lower() for c in self.choices}
+        result = list(picked)
         for prev in self._initial:
             if prev.lower() not in active_low:
                 result.append(prev)
         return result
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        bid = event.button.id or ""
-        if bid == "si-apply":
+        if event.button.id == "si-apply":
             self.dismiss(self._result_list())
-        elif bid.startswith("si-"):
-            idx = int(bid[3:])
-            self._toggle_index(idx)
+        elif event.button.id == "si-cancel":
+            self.dismiss(list(self._initial))
 
     def on_key(self, event: events.Key) -> None:
-        if event.key in ("escape", "enter"):
+        if event.key == "escape":
+            event.stop()
+            self.dismiss(list(self._initial))
+        elif event.key == "enter":
             event.stop()
             self.dismiss(self._result_list())
-        elif event.key == "space":
-            focused = self.focused
-            if isinstance(focused, Button) and (focused.id or "").startswith("si-"):
-                bid = focused.id or ""
-                if bid[3:].isdigit():
-                    event.stop()
-                    self._toggle_index(int(bid[3:]))
-        elif event.key == "down":
-            event.stop()
-            self.focus_next()
-        elif event.key == "up":
-            event.stop()
-            self.focus_previous()
 
 
 class HostFormModal(ModalScreen[tuple[bool, str] | None]):
@@ -486,11 +497,10 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
         return f"◀ {lbl} ▶"
 
     def _mute_label(self) -> str:
-        chk = "x" if self.mute_val else " "
         return (
-            f"[{chk}] Silenciar si cae Internet"
+            "Silenciar si cae Internet"
             if self.lang == "es"
-            else f"[{chk}] Mute when internet is down"
+            else "Mute when internet is down"
         )
 
     def _ifaces_label(self) -> str:
@@ -527,7 +537,7 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
                 yield Button(self._type_label(), id="btn-type", classes="form-toggle-btn")
             with Horizontal(classes="form-row", id="row-mute"):
                 yield Static("Alerta:" if es else "Alerting:", classes="form-label")
-                yield Button(self._mute_label(), id="btn-mute", classes="form-toggle-btn")
+                yield Checkbox(self._mute_label(), value=self.mute_val, id="chk-mute", classes="form-checkbox")
             with Horizontal(classes="form-row"):
                 yield Static("Interfaces:", classes="form-label")
                 yield Button(self._ifaces_label(), id="btn-ifaces", classes="form-toggle-btn")
@@ -546,8 +556,8 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
             yield Static("", id="form-error", classes="modal-error")
             yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button("[Enter] Guardar" if es else "[Enter] Save", id="btn-save", classes="modal-btn btn-primary")
-                yield Button("[Esc] Cancelar" if es else "[Esc] Cancel", id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Enter]", "Guardar" if es else "Save"), id="btn-save", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", "Cancelar" if es else "Cancel"), id="btn-cancel", classes="modal-btn")
 
     def on_mount(self) -> None:
         self._refresh_mute_visibility()
@@ -568,9 +578,9 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
         self.query_one("#btn-type", Button).label = self._type_label()
         self._refresh_mute_visibility()
 
-    def _toggle_mute(self) -> None:
-        self.mute_val = not self.mute_val
-        self.query_one("#btn-mute", Button).label = self._mute_label()
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id == "chk-mute":
+            self.mute_val = bool(event.value)
 
     def _open_ifaces_picker(self) -> None:
         def _after_pick(picked: list[str] | None) -> None:
@@ -606,7 +616,7 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
                     )
                 port = int(port_raw)
         except ValueError as exc:
-            err_lbl.update(f"[FAIL] {exc}")
+            err_lbl.update(Text(f"[FAIL] {exc}", style=f"bold {THEME_ERR}"))
             return
 
         if self.form_mode == "edit_ref":
@@ -628,7 +638,7 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
                 mute_when_internet_down=self.mute_val, interfaces=self.sel_ifaces,
             )
         if not ok:
-            err_lbl.update(f"[FAIL] {msg}")
+            err_lbl.update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
             return
         self.dismiss((True, msg))
 
@@ -638,8 +648,6 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
             self._toggle_method()
         elif bid == "btn-type":
             self._toggle_type()
-        elif bid == "btn-mute":
-            self._toggle_mute()
         elif bid == "btn-ifaces":
             self._open_ifaces_picker()
         elif bid == "btn-save":
@@ -657,9 +665,11 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
             self.dismiss(None)
             return
         if event.key == "enter":
-            # Enter ALWAYS saves the form regardless of focused field (including Interfaces).
             event.stop()
-            self._save()
+            if isinstance(self.focused, Button) and self.focused.id == "btn-cancel":
+                self.dismiss(None)
+            else:
+                self._save()
             return
         focused = self.focused
         if event.key == "space" and isinstance(focused, Button):
@@ -670,9 +680,6 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
             elif bid == "btn-type":
                 event.stop()
                 self._toggle_type()
-            elif bid == "btn-mute":
-                event.stop()
-                self._toggle_mute()
             elif bid == "btn-ifaces":
                 event.stop()
                 self._open_ifaces_picker()
@@ -684,9 +691,6 @@ class HostFormModal(ModalScreen[tuple[bool, str] | None]):
             elif bid == "btn-type":
                 event.stop()
                 self._toggle_type()
-            elif bid == "btn-mute":
-                event.stop()
-                self._toggle_mute()
         elif event.key == "down":
             event.stop()
             self.focus_next()
@@ -707,12 +711,7 @@ class DnsFormModal(ModalScreen[tuple[bool, str] | None]):
         self.server_val = str(monitor.config.get("dns_server", ""))
 
     def _enabled_label(self) -> str:
-        chk = "x" if self.dns_enabled else " "
-        return (
-            f"[{chk}] Activar monitoreo DNS"
-            if self.lang == "es"
-            else f"[{chk}] Enable DNS monitoring"
-        )
+        return "Activar monitoreo DNS" if self.lang == "es" else "Enable DNS monitoring"
 
     def compose(self) -> ComposeResult:
         es = self.lang == "es"
@@ -720,7 +719,7 @@ class DnsFormModal(ModalScreen[tuple[bool, str] | None]):
             yield Static(tr(self.lang, "menu_edit_dns_title"), classes="modal-title")
             with Horizontal(classes="form-row"):
                 yield Static("Estado:" if es else "State:", classes="form-label")
-                yield Button(self._enabled_label(), id="btn-dns-enabled", classes="form-toggle-btn")
+                yield Checkbox(self._enabled_label(), value=self.dns_enabled, id="chk-dns-enabled", classes="form-checkbox")
             with Horizontal(classes="form-row"):
                 yield Static("Dominio:" if es else "Domain:", classes="form-label")
                 yield Input(value=self.domain_val, placeholder="google.com", id="inp-dns-domain", classes="form-input")
@@ -740,27 +739,25 @@ class DnsFormModal(ModalScreen[tuple[bool, str] | None]):
             )
             yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button("[Enter] Guardar" if es else "[Enter] Save", id="btn-save", classes="modal-btn btn-primary")
-                yield Button("[Esc] Cancelar" if es else "[Esc] Cancel", id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Enter]", "Guardar" if es else "Save"), id="btn-save", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", "Cancelar" if es else "Cancel"), id="btn-cancel", classes="modal-btn")
 
-    def _toggle_enabled(self) -> None:
-        self.dns_enabled = not self.dns_enabled
-        self.query_one("#btn-dns-enabled", Button).label = self._enabled_label()
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id == "chk-dns-enabled":
+            self.dns_enabled = bool(event.value)
 
     def _save(self) -> None:
         dom = self.query_one("#inp-dns-domain", Input).value.strip()
         srv = self.query_one("#inp-dns-server", Input).value.strip()
         ok, msg = self.monitor.update_dns_settings(self.dns_enabled, dom, srv)
         if not ok:
-            self.query_one("#dns-error", Static).update(f"[FAIL] {msg}")
+            self.query_one("#dns-error", Static).update(Text(f"[FAIL] {msg}", style=f"bold {THEME_ERR}"))
             return
         self.dismiss((True, msg))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
-        if bid == "btn-dns-enabled":
-            self._toggle_enabled()
-        elif bid == "btn-save":
+        if bid == "btn-save":
             self._save()
         elif bid == "btn-cancel":
             self.dismiss(None)
@@ -775,10 +772,10 @@ class DnsFormModal(ModalScreen[tuple[bool, str] | None]):
             self.dismiss(None)
         elif event.key == "enter":
             event.stop()
-            self._save()
-        elif event.key == "space" and isinstance(self.focused, Button) and self.focused.id == "btn-dns-enabled":
-            event.stop()
-            self._toggle_enabled()
+            if isinstance(self.focused, Button) and self.focused.id == "btn-cancel":
+                self.dismiss(None)
+            else:
+                self._save()
         elif event.key == "down":
             event.stop()
             self.focus_next()
@@ -827,11 +824,11 @@ class EditPickerModal(ModalScreen[tuple[str, int] | None]):
             yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[Enter] Modificar" if self.lang == "es" else "[Enter] Modify",
+                    _btn_text("[Enter]", "Modificar" if self.lang == "es" else "Modify"),
                     id="btn-pick",
                     classes="modal-btn btn-primary",
                 )
-                yield Button("[Esc] Volver" if self.lang == "es" else "[Esc] Back", id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Esc]", "Volver" if self.lang == "es" else "Back"), id="btn-cancel", classes="modal-btn")
 
     def _select_current(self) -> None:
         tbl = self.query_one("#edit-table", DataTable)
@@ -877,11 +874,11 @@ class RemoveHostModal(ModalScreen[tuple[bool, str] | None]):
             yield tbl
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
-                    "[Enter] Eliminar" if self.lang == "es" else "[Enter] Delete",
+                    _btn_text("[Enter]", "Eliminar" if self.lang == "es" else "Delete"),
                     id="btn-del",
                     classes="modal-btn btn-danger",
                 )
-                yield Button("[Esc] Cancelar" if self.lang == "es" else "[Esc] Cancel", id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[Esc]", "Cancelar" if self.lang == "es" else "Cancel"), id="btn-cancel", classes="modal-btn")
 
     def _delete_idx(self, idx: int) -> None:
         if 0 <= idx < len(self.sites):
@@ -923,8 +920,7 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
         self.alerts_map: dict[str, bool] = dict(monitor.config.get("interface_alerts", {}))
         self.preset: str | None = None
 
-    def _row_cells(self, row_idx: int) -> tuple[Text, str, str, str, Text, Text]:
-        chk = Text("[x]" if row_idx in self.selected else "[ ]", style=f"bold {THEME_ACCENT}" if row_idx in self.selected else THEME_MUTED)
+    def _selection_label(self, row_idx: int) -> Text:
         if row_idx == 0:
             name = tr(self.lang, "iface_default_label")
             ip_txt = tr(self.lang, "iface_default_ip")
@@ -941,60 +937,63 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
             else:
                 kind = tr(self.lang, "iface_type_lan")
             alert_on = bool(self.alerts_map.get(ifc.name, True))
-        kind_t = Text(kind, style=THEME_OK if "WAN" in kind or "DEF" in kind else THEME_MUTED)
-        alarm_t = Text("ON" if alert_on else "OFF", style=THEME_OK if alert_on else THEME_WARN)
-        return chk, str(row_idx), name, ip_txt, kind_t, alarm_t
+        t = Text(no_wrap=True)
+        t.append(f"{row_idx:>2}  ", style=THEME_MUTED)
+        t.append(f"{name:<24} ", style=THEME_TEXT)
+        t.append(f"{ip_txt:<16} ", style=THEME_MUTED)
+        t.append(f"{kind:<11} ", style=THEME_OK if ("WAN" in kind or "DEF" in kind) else THEME_MUTED)
+        t.append("Alarma:" if self.lang == "es" else "Alarm:", style=THEME_MUTED)
+        t.append("ON" if alert_on else "OFF", style=f"bold {THEME_OK}" if alert_on else f"bold {THEME_WARN}")
+        return t
 
-    def _refresh_table(self, keep_row: int | None = None) -> None:
-        tbl = self.query_one("#ifaces-table", DataTable)
-        cur = keep_row if keep_row is not None else (tbl.cursor_row or 0)
-        tbl.clear()
+    def _refresh_list(self, keep_row: int | None = None) -> None:
+        sl = self.query_one("#ifaces-sel", SelectionList)
+        cur = keep_row if keep_row is not None else (sl.highlighted or 0)
+        sl.clear_options()
         for i in range(1 + len(self.available)):
-            tbl.add_row(*self._row_cells(i), key=str(i))
+            sl.add_option(Selection(self._selection_label(i), i, i in self.selected))
         if 0 <= cur < (1 + len(self.available)):
-            tbl.move_cursor(row=cur)
+            sl.highlighted = cur
 
     def compose(self) -> ComposeResult:
+        es = self.lang == "es"
+        help_txt = (
+            "[↑/↓] Mover  [Espacio/Clic] Marcar  [A] Todas  [W] WAN  [0/D] Defecto  [N] Alarma  [Enter] Aplicar  [Esc] Cancelar"
+            if es
+            else "[↑/↓] Move  [Space/Click] Toggle  [A] All  [W] WAN  [0/D] Default  [N] Alarm  [Enter] Apply  [Esc] Cancel"
+        )
         with Vertical(classes="modal-box"):
             yield Static(tr(self.lang, "iface_selector_title"), classes="modal-title")
-            tbl: DataTable[Any] = DataTable(id="ifaces-table", classes="modal-table", cursor_type="row")
-            tbl.add_columns(
-                tr(self.lang, "iface_sel_col_chk"),
-                tr(self.lang, "iface_sel_col_id"),
-                tr(self.lang, "iface_sel_col_name"),
-                tr(self.lang, "iface_sel_col_ip"),
-                tr(self.lang, "iface_sel_col_type"),
-                "Alarma" if self.lang == "es" else "Alarm",
-            )
-            yield tbl
+            yield SelectionList(id="ifaces-sel", classes="modal-selection-list")
             yield Static("", id="iface-error", classes="modal-error")
-            yield Static(tr(self.lang, "iface_selector_help") + "  [N] Alarma", classes="modal-hint")
+            yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button("[A] Todas" if self.lang == "es" else "[A] All", id="btn-all", classes="modal-btn")
-                yield Button("[W] WAN", id="btn-wan", classes="modal-btn")
-                yield Button("[0] Default", id="btn-def", classes="modal-btn")
-                yield Button("[N] Alarma" if self.lang == "es" else "[N] Alarm", id="btn-alarm", classes="modal-btn")
-                yield Button("[Enter] Aplicar" if self.lang == "es" else "[Enter] Apply", id="btn-apply", classes="modal-btn btn-primary")
-                yield Button("[Esc] Cancelar" if self.lang == "es" else "[Esc] Cancel", id="btn-cancel", classes="modal-btn")
+                yield Button(_btn_text("[A]", "Todas" if es else "All"), id="btn-all", classes="modal-btn")
+                yield Button(_btn_text("[W]", "WAN"), id="btn-wan", classes="modal-btn")
+                yield Button(_btn_text("[0]", "Default"), id="btn-def", classes="modal-btn")
+                yield Button(_btn_text("[N]", "Alarma" if es else "Alarm"), id="btn-alarm", classes="modal-btn")
+                yield Button(_btn_text("[Enter]", "Aplicar" if es else "Apply"), id="btn-apply", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", "Cancelar" if es else "Cancel"), id="btn-cancel", classes="modal-btn")
 
     def on_mount(self) -> None:
-        self._refresh_table(keep_row=min(self.selected) if self.selected else 0)
+        sl = self.query_one("#ifaces-sel", SelectionList)
+        self._refresh_list(keep_row=min(self.selected) if self.selected else 0)
+        sl.focus()
 
-    def _toggle_row(self, row_idx: int) -> None:
+    def on_selection_list_selection_toggled(self, event: SelectionList.SelectionToggled[int]) -> None:
         self.preset = None
         self.query_one("#iface-error", Static).update("")
-        if row_idx in self.selected:
-            self.selected.discard(row_idx)
-        else:
-            self.selected.add(row_idx)
-        self._refresh_table(keep_row=row_idx)
+        sl = self.query_one("#ifaces-sel", SelectionList)
+        self.selected = set(sl.selected)
 
     def _toggle_alarm(self, row_idx: int) -> None:
         target_name = "default" if row_idx == 0 else self.available[row_idx - 1].name
         self.alerts_map[target_name] = self.monitor.toggle_interface_alert(target_name)
-        self._refresh_table(keep_row=row_idx)
+        self._refresh_list(keep_row=row_idx)
 
     def _apply(self) -> None:
+        sl = self.query_one("#ifaces-sel", SelectionList)
+        self.selected = set(sl.selected)
         if not self.preset and not self.selected:
             self.query_one("#iface-error", Static).update(tr(self.lang, "msg_interfaces_none_selected"))
             return
@@ -1010,27 +1009,23 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
         ok, msg = self.monitor.set_interfaces(specs)
         self.dismiss((ok, msg))
 
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key.value is not None and event.row_key.value.isdigit():
-            self._toggle_row(int(event.row_key.value))
-
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
-        tbl = self.query_one("#ifaces-table", DataTable)
-        cur = tbl.cursor_row or 0
+        sl = self.query_one("#ifaces-sel", SelectionList)
+        cur = sl.highlighted or 0
         if bid == "btn-all" and self.available:
             self.selected = set(range(1, 1 + len(self.available)))
             self.preset = "all"
-            self._refresh_table(keep_row=cur)
+            self._refresh_list(keep_row=cur)
         elif bid == "btn-wan":
             wan_ids = {i for i, ifc in enumerate(self.available, start=1) if ifc.gateway}
             self.selected = wan_ids if wan_ids else set(range(1, 1 + len(self.available)))
             self.preset = "wan"
-            self._refresh_table(keep_row=cur)
+            self._refresh_list(keep_row=cur)
         elif bid == "btn-def":
             self.selected = {0}
             self.preset = "default"
-            self._refresh_table(keep_row=0)
+            self._refresh_list(keep_row=0)
         elif bid == "btn-alarm":
             self._toggle_alarm(cur)
         elif bid == "btn-apply":
@@ -1039,14 +1034,11 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
             self.dismiss(None)
 
     def on_key(self, event: events.Key) -> None:
-        tbl = self.query_one("#ifaces-table", DataTable)
-        cur = tbl.cursor_row or 0
+        sl = self.query_one("#ifaces-sel", SelectionList)
+        cur = sl.highlighted or 0
         if event.key == "escape":
             event.stop()
             self.dismiss(None)
-        elif event.key == "space":
-            event.stop()
-            self._toggle_row(cur)
         elif event.key == "enter":
             event.stop()
             self._apply()
@@ -1054,18 +1046,18 @@ class InterfacesModal(ModalScreen[tuple[bool, str] | None]):
             event.stop()
             self.selected = set(range(1, 1 + len(self.available)))
             self.preset = "all"
-            self._refresh_table(keep_row=cur)
+            self._refresh_list(keep_row=cur)
         elif event.key == "w":
             event.stop()
             wan_ids = {i for i, ifc in enumerate(self.available, start=1) if ifc.gateway}
             self.selected = wan_ids if wan_ids else set(range(1, 1 + len(self.available)))
             self.preset = "wan"
-            self._refresh_table(keep_row=cur)
+            self._refresh_list(keep_row=cur)
         elif event.key in ("0", "d"):
             event.stop()
             self.selected = {0}
             self.preset = "default"
-            self._refresh_table(keep_row=0)
+            self._refresh_list(keep_row=0)
         elif event.key in ("n", "tab"):
             event.stop()
             self._toggle_alarm(cur)
@@ -1089,14 +1081,20 @@ class HistoryModal(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         es = self.lang == "es"
         title = "Historial de Eventos" if es else "Event History"
+        help_txt = (
+            "[↑/↓ PgUp/PgDn] Desplazar  [Clic cabecera] Ordenar  [O] Abrir  [C] Limpiar  [Esc] Volver"
+            if es
+            else "[↑/↓ PgUp/PgDn] Scroll  [Click header] Sort  [O] Open  [C] Clear  [Esc] Back"
+        )
         with Vertical(classes="modal-box modal-wide"):
             yield Static(title, id="history-title", classes="modal-title")
             yield DataTable(id="history-table", classes="modal-table", cursor_type="row")
             yield Static("", id="history-toast", classes="modal-hint")
+            yield Static(help_txt, classes="modal-hint")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button("[O] Abrir" if es else "[O] Open", id="btn-open", classes="modal-btn btn-primary")
-                yield Button("[C] Limpiar" if es else "[C] Clear", id="btn-clear", classes="modal-btn btn-danger")
-                yield Button("[Esc] Volver" if es else "[Esc] Back", id="btn-back", classes="modal-btn")
+                yield Button(_btn_text("[O]", "Abrir" if es else "Open"), id="btn-open", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[C]", "Limpiar" if es else "Clear"), id="btn-clear", classes="modal-btn btn-danger")
+                yield Button(_btn_text("[Esc]", "Volver" if es else "Back"), id="btn-back", classes="modal-btn")
 
     def on_mount(self) -> None:
         self._compact_cols = self.app.size.width < 110

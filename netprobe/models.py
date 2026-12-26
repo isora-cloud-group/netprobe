@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "1.4.0-beta.1"
+VERSION = "1.4.1-beta.1"
 APP_NAME = "Network Continuity Probe"
 ORGANIZATION = "Isora Cloud Group"
 AUTHOR = "Sandra Gabriela Puerto Torres"

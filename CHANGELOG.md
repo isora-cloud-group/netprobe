@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.4.1-beta.1] - 2026-12-25 (Pre-release)
+
+### Added
+- **Continuous Braille Latency Charts:** Replaced block sparklines in `NetprobeApp` with high-resolution (`2×4` Braille) continuous line charts colored by latency thresholds (green/amber/red) and left-aligned stats.
+- **Native Textual UX (`Checkbox`, `SelectionList`, `self.notify`):** Upgraded boolean toggles (`HostFormModal`, `DnsFormModal`) to native `Checkbox`, multi-select lists (`InterfacesModal`, `ActiveInterfacesModal`) to native `SelectionList`, and notifications to floating `self.notify` toasts.
+
+### Fixed
+- **v1.3.0 Alert & Visual Banner Parity:** Restored `main` (`v1.3.0`) outage detection and header banner rules on explicitly selected interfaces (`[FAIL]`, `AudioEngine`, and solid `.alert-down` header banner) even when `vpn_mode` is active.
+- **Gapless WAV Audio Playback:** Cached and played complete `TONES` sequences in a single `_generate_sequence_wav` buffer to eliminate Windows driver open/close latency between pulses.
+- **Textual Stability & Modal Focus:** Reused interface cards in `_refresh_dashboard()` to prevent `DuplicateIds` on rapid interface switches and fixed `HostFormModal` `Enter` handling when `Cancel` is focused.
+
 ## [1.4.0-beta.1] - 2026-12-25 (Pre-release)
 
 > Beta pre-release undergoing visual polish before `v1.4.0` stable.

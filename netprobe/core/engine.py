@@ -443,7 +443,6 @@ class ContinuityMonitor:
             # 1. Per-interface internet rule
             all_down = bool(ctx.references) and all(r.status == "DOWN" for r in ctx.references)
             any_up = any(r.status == "UP" for r in ctx.references)
-            vpn_suppressed = self._vpn_redirected and ctx.iface.name != "default"
             if ctx.internet_status == "UP" and all_down:
                 ctx.internet_status = "DOWN"
                 ctx.internet_outages += 1
@@ -451,9 +450,9 @@ class ContinuityMonitor:
                 err = self.logger.record("INTERNET_DOWN", f"{prefix}INTERNET", "", interface=ctx.iface.name, mode=mode_lbl)
                 if err:
                     self._add_warning(err)
-                self._push_event(time_label, "WARN" if vpn_suppressed else "FAIL", f"{prefix}{'VPN_REDIRECT' if vpn_suppressed else 'INTERNET_DOWN'}")
+                self._push_event(time_label, "FAIL", f"{prefix}INTERNET_DOWN")
                 cycle_logged_transition = True
-                if ctx.alert_enabled and not vpn_suppressed:
+                if ctx.alert_enabled:
                     audio_candidates.append((EVENT_PRIORITY["INTERNET_DOWN"], "INTERNET_DOWN"))
                     self.flash_type = "DOWN"
                     self.flash_until_ts = now + FLASH_DURATION_S
@@ -468,7 +467,7 @@ class ContinuityMonitor:
                     self._add_warning(err)
                 self._push_event(time_label, "OK", f"{prefix}INTERNET_RECOVERED ({format_duration(dur)})")
                 cycle_logged_transition = True
-                if ctx.alert_enabled and not vpn_suppressed:
+                if ctx.alert_enabled:
                     audio_candidates.append((EVENT_PRIORITY["INTERNET_RECOVERED"], "INTERNET_RECOVERED"))
                     self.flash_type = "RECOVERY"
                     self.flash_until_ts = now + FLASH_DURATION_S
@@ -580,9 +579,7 @@ class ContinuityMonitor:
             and (now - self._last_pulse_ts) >= float(self.config["continuity_pulse_s"])
         ):
             base_outage = any(
-                c.alert_enabled
-                and not (self._vpn_redirected and c.iface.name != "default")
-                and (c.internet_status == "DOWN" or c.dns_alert_active)
+                c.alert_enabled and (c.internet_status == "DOWN" or c.dns_alert_active)
                 for c in self.contexts
             )
             site_outage = any(
@@ -933,10 +930,7 @@ class ContinuityMonitor:
                     flash = self.flash_type
             primary = iface_snaps[0]
             alert_ifaces = [i for i in iface_snaps if i["alert_enabled"]]
-            if self._vpn_redirected:
-                agg_status = "DOWN" if any(i["internet_status"] == "DOWN" and i["name"] == "default" for i in alert_ifaces) else "UP"
-            else:
-                agg_status = "DOWN" if any(i["internet_status"] == "DOWN" for i in alert_ifaces) else "UP"
+            agg_status = "DOWN" if any(i["internet_status"] == "DOWN" for i in alert_ifaces) else "UP"
             agg_dns = any(i["dns_alert"] for i in alert_ifaces)
             agg_outages = sum(i["internet_outages"] for i in iface_snaps)
             min_avail = min(i["availability"] for i in iface_snaps)

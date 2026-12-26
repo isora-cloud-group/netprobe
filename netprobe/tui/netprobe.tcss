@@ -426,6 +426,74 @@ ModalScreen {
     text-style: bold;
 }
 
+.form-checkbox {
+    width: 1fr;
+    height: 1;
+    border: none;
+    background: #252526;
+    color: #d4d4d4;
+    padding: 0 1;
+}
+
+.form-checkbox:hover {
+    background: #333333;
+}
+
+.form-checkbox:focus {
+    background: #264f78;
+    color: #ffffff;
+}
+
+.form-checkbox > .toggle--button {
+    background: #141414;
+    color: #808080;
+}
+
+.form-checkbox.-on > .toggle--button {
+    background: #1f4d2a;
+    color: #6a9955;
+    text-style: bold;
+}
+
+.modal-selection-list {
+    width: 100%;
+    height: 1fr;
+    min-height: 6;
+    max-height: 18;
+    background: #141414;
+    border: solid #333333;
+    color: #d4d4d4;
+}
+
+.modal-selection-list > .option-list--option-highlighted {
+    background: #264f78;
+    color: #ffffff;
+    text-style: bold;
+}
+
+.modal-selection-list > .selection-list--button {
+    background: #1e1e1e;
+    color: #808080;
+}
+
+.modal-selection-list > .selection-list--button-highlighted {
+    background: #1b3a59;
+    color: #d4d4d4;
+    text-style: bold;
+}
+
+.modal-selection-list > .selection-list--button-selected {
+    background: #1f4d2a;
+    color: #6a9955;
+    text-style: bold;
+}
+
+.modal-selection-list > .selection-list--button-selected-highlighted {
+    background: #2e7d32;
+    color: #ffffff;
+    text-style: bold;
+}
+
 .modal-table {
     width: 100%;
     height: 1fr;

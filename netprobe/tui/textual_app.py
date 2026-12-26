@@ -51,7 +51,11 @@ from netprobe.tui.theme import (
     _latency_style,
     _status_style,
 )
-from netprobe.tui.widgets import _render_latency_sparkline
+
+_BRAILLE_DOTS: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] = (
+    (0x01, 0x02, 0x04, 0x40),
+    (0x08, 0x10, 0x20, 0x80),
+)
 
 _URL_WEB = "https://sandrapuerto.com"
 _URL_LINKEDIN = "https://www.linkedin.com/in/sandra-puerto"
@@ -97,12 +101,10 @@ class NetprobeApp(App[None]):
         self._stop_event = threading.Event()
         self._mon_thread: threading.Thread | None = None
         self._snap: dict[str, Any] = monitor.get_snapshot()
-        self._toast_msg: str = ""
-        self._toast_style: str = THEME_ACCENT
-        self._toast_until: float = 0.0
         self._was_outage: bool = False
         self._recovery_banner_until: float = 0.0
-        self._rendered_iface_names: list[str] = []
+        self._iface_cards: list[Static] = []
+        self._events_card: Static | None = None
 
     @staticmethod
     def _hotkey_label(key_tag: str, desc: str) -> Text:
@@ -228,19 +230,13 @@ class NetprobeApp(App[None]):
         self._refresh_ui()
 
     def _tick_ui(self) -> None:
-        if self._toast_msg and self._toast_until and time.monotonic() >= self._toast_until:
-            self._toast_msg = ""
-            self._toast_until = 0.0
-            self._update_status_row()
         if self._recovery_banner_until and time.monotonic() >= self._recovery_banner_until:
             self._recovery_banner_until = 0.0
             self._update_header_banner()
 
-    def _set_toast(self, msg: str, style: str = THEME_ACCENT, ttl_s: float = 3.0) -> None:
-        self._toast_msg = msg
-        self._toast_style = style
-        self._toast_until = (time.monotonic() + ttl_s) if msg else 0.0
-        self._update_status_row()
+    def _set_toast(self, msg: str, severity: str = "information", title: str = "") -> None:
+        if msg:
+            self.notify(msg, title=title or None, severity=severity, timeout=3.5)
 
     def _apply_responsive_classes(self, width: int) -> None:
         is_compact = width < 70
@@ -279,11 +275,14 @@ class NetprobeApp(App[None]):
         self._was_outage = has_outage
 
         header.remove_class("alert-down", "alert-recovery")
-        if self._snap.get("visual_mode") and has_outage:
+        if self._snap.get("visual_mode") and (has_outage or self._snap.get("flash") == "DOWN"):
             msg = "▲ ALERTA: CAÍDA DE RED DETECTADA" if lang == "es" else "▲ ALERT: NETWORK OUTAGE DETECTED"
             alert_lbl.update(msg)
             header.add_class("alert-down")
-        elif self._snap.get("visual_mode") and self._recovery_banner_until and time.monotonic() < self._recovery_banner_until:
+        elif self._snap.get("visual_mode") and (
+            (self._recovery_banner_until and time.monotonic() < self._recovery_banner_until)
+            or self._snap.get("flash") == "RECOVERY"
+        ):
             msg = "● CONEXIÓN RESTABLECIDA" if lang == "es" else "● CONNECTION RESTORED"
             alert_lbl.update(msg)
             header.add_class("alert-recovery")
@@ -314,8 +313,6 @@ class NetprobeApp(App[None]):
         )
         row = Text(no_wrap=True, overflow="ellipsis", justify="center")
         row.append(status_txt, style=THEME_MUTED)
-        if self._toast_msg:
-            row.append(f"  ·  {self._toast_msg}", style=self._toast_style)
         self.query_one("#status-toast-row", Static).update(row)
 
     def _build_diag_bar(self) -> Group:
@@ -419,6 +416,95 @@ class NetprobeApp(App[None]):
 
         return Group(header_top, *header_extra, summary_line)
 
+    @staticmethod
+    def _render_braille_chart(
+        samples: list[float | None],
+        lang: str,
+        chart_width: int,
+        profile: dict[str, float | int] | None = None,
+        compact: bool = False,
+    ) -> Text:
+        """Render a continuous high-resolution Braille line chart with threshold colors."""
+        bar_w = max(12, chart_width)
+        dot_cols = bar_w * 2
+        dot_rows = 8  # 2 character rows * 4 vertical Braille dots
+        visible = samples[-dot_cols:] if len(samples) > dot_cols else samples
+        valid = [s for s in samples if s is not None]
+        ceiling = max(20.0, max(valid)) if valid else 20.0
+
+        warn_ms = float(profile.get("tcp_warn_ms", 120.0)) if profile else 120.0
+        high_ms = float(profile.get("tcp_high_ms", 250.0)) if profile else 250.0
+        loss_warn_pct = float(profile.get("loss_warn_pct", 1.0)) if profile else 1.0
+        loss_fail_pct = float(profile.get("loss_fail_pct", 10.0)) if profile else 10.0
+
+        # Grid per character cell: 2 rows x bar_w cols of bitmasks + severity rank (0=ok, 1=warn, 2=err)
+        masks = [[0] * bar_w for _ in range(2)]
+        ranks = [[-1] * bar_w for _ in range(2)]
+
+        def _plot_dot(x_dot: int, y_dot: int, rank: int) -> None:
+            cx = x_dot // 2
+            dx = x_dot % 2
+            cy = y_dot // 4
+            dy = y_dot % 4
+            if 0 <= cx < bar_w and 0 <= cy < 2:
+                masks[cy][cx] |= _BRAILLE_DOTS[dx][dy]
+                if rank > ranks[cy][cx]:
+                    ranks[cy][cx] = rank
+
+        prev_y: int | None = None
+        for idx, sample in enumerate(visible):
+            if sample is None:
+                _plot_dot(idx, dot_rows - 1, 2)
+                _plot_dot(idx, dot_rows - 2, 2)
+                prev_y = None
+                continue
+            ratio = max(0.0, min(1.0, sample / ceiling))
+            y = int(round((1.0 - ratio) * (dot_rows - 1)))
+            rank = 2 if sample >= high_ms else (1 if sample >= warn_ms else 0)
+            if prev_y is not None:
+                step = 1 if y >= prev_y else -1
+                for yy in range(prev_y, y + step, step):
+                    _plot_dot(idx, yy, rank)
+            else:
+                _plot_dot(idx, y, rank)
+            prev_y = y
+
+        out = Text()
+        max_lbl = f"{int(round(ceiling)):>4}ms "
+        zero_lbl = f"{0:>4}ms "
+        rank_colors = {0: THEME_OK, 1: THEME_WARN, 2: THEME_ERR}
+
+        for row_idx, lbl in ((0, max_lbl), (1, zero_lbl)):
+            out.append(lbl, style=THEME_MUTED)
+            out.append("│", style=THEME_BORDER)
+            for cx in range(bar_w):
+                mask = masks[row_idx][cx]
+                if mask == 0:
+                    out.append(" ", style=THEME_MUTED)
+                else:
+                    ch = chr(0x2800 + mask)
+                    color = rank_colors.get(ranks[row_idx][cx], THEME_OK)
+                    out.append(ch, style=color)
+            out.append("\n")
+
+        out.append("       └" + ("─" * bar_w) + "\n", style=THEME_BORDER)
+
+        loss_count = len(samples) - len(valid)
+        loss_pct = (loss_count / len(samples)) * 100.0 if samples else 0.0
+        loss_color = THEME_OK if loss_pct < loss_warn_pct else (THEME_WARN if loss_pct < loss_fail_pct else THEME_ERR)
+        min_txt = f"{min(valid):.0f} ms" if valid else "-"
+        avg_txt = f"{(sum(valid) / len(valid)):.0f} ms" if valid else "-"
+
+        out.append(f"{tr_resp(lang, 'stat_min', compact=compact)}: ", style=THEME_MUTED)
+        out.append(min_txt, style=THEME_TEXT)
+        out.append("  |  ", style=THEME_BORDER)
+        out.append(f"{tr_resp(lang, 'stat_avg', compact=compact)}: ", style=THEME_MUTED)
+        out.append(avg_txt, style=THEME_TEXT)
+        out.append("  |  ", style=THEME_BORDER)
+        out.append(f"{tr_resp(lang, 'stat_loss', compact=compact)}: ", style=THEME_MUTED)
+        out.append(f"{loss_pct:.1f}%", style=f"bold {loss_color}")
+        return out
+
     def _build_iface_renderable(self, isnp: dict[str, Any]) -> Group:
         snap = self._snap
         lang = snap.get("language", "en")
@@ -445,14 +531,17 @@ class NetprobeApp(App[None]):
         disp_if = tr(lang, "iface_default_label") if isnp["name"] == "default" else isnp["name"]
         if isnp["name"] == "default":
             ip_lbl = tr(lang, "iface_default_ip")
+            chart_ip_lbl = ip_lbl
         elif isnp.get("ipv4"):
             gw_ip = isnp.get("gateway_ip") or ""
             ip_lbl = f"{isnp['ipv4']} (GW {gw_ip})" if gw_ip else isnp["ipv4"]
+            chart_ip_lbl = f"{isnp['ipv4']} · GW {gw_ip}" if gw_ip else isnp["ipv4"]
         else:
             ip_lbl = tr(lang, "iface_disconnected")
+            chart_ip_lbl = ip_lbl
 
         if isnp["internet_status"] == "DOWN":
-            if_st = Text("[VPN]" if vpn_redirected else "[FAIL]", style=f"bold {THEME_WARN if vpn_redirected else THEME_ERR}")
+            if_st = Text("[FAIL]", style=f"bold {THEME_ERR}")
         elif isnp.get("dns_alert"):
             if_st = Text("[WARN]", style=f"bold {THEME_WARN}")
         else:
@@ -507,17 +596,17 @@ class NetprobeApp(App[None]):
             _add_target("grp_custom", site)
 
         hist = isnp.get("latency_history", [])
-        chart = _render_latency_sparkline(
+        chart = self._render_braille_chart(
             hist,
             lang=lang,
-            chart_width=max(20, width - 10),
+            chart_width=max(16, width - 10),
             profile=profile,
             compact=self.size.width < 100,
         )
         chart_title = (
-            f"Latencia (ms) · {disp_if} ({ip_lbl})"
+            f"Latencia (ms) · {disp_if} ({chart_ip_lbl})"
             if lang == "es"
-            else f"Latency (ms) · {disp_if} ({ip_lbl})"
+            else f"Latency (ms) · {disp_if} ({chart_ip_lbl})"
         )
         return Group(
             tbl,
@@ -552,25 +641,26 @@ class NetprobeApp(App[None]):
         self.query_one("#diag-bar", Static).update(self._build_diag_bar())
         scroll = self.query_one("#dashboard-scroll", VerticalScroll)
         if_list = self._snap.get("interfaces") or []
-        if_names = [i["name"] for i in if_list]
-        if if_names != self._rendered_iface_names:
-            scroll.remove_children()
-            for idx, isnp in enumerate(if_list):
-                card = Static(self._build_iface_renderable(isnp), id=f"iface-card-{idx}", classes="iface-card")
-                if isnp["internet_status"] == "DOWN" and not self._snap.get("vpn_redirected"):
-                    card.add_class("card-down")
-                elif isnp.get("dns_alert"):
-                    card.add_class("card-warn")
-                scroll.mount(card)
-            scroll.mount(Static(self._build_events_renderable(), id="events-card"))
-            self._rendered_iface_names = list(if_names)
+        if self._events_card is None:
+            self._events_card = Static(self._build_events_renderable(), id="events-card")
+            scroll.mount(self._events_card)
         else:
-            for idx, isnp in enumerate(if_list):
-                card = self.query_one(f"#iface-card-{idx}", Static)
+            self._events_card.update(self._build_events_renderable())
+
+        for idx, isnp in enumerate(if_list):
+            if idx < len(self._iface_cards):
+                card = self._iface_cards[idx]
                 card.update(self._build_iface_renderable(isnp))
-                card.set_class(isnp["internet_status"] == "DOWN" and not self._snap.get("vpn_redirected"), "card-down")
-                card.set_class(bool(isnp.get("dns_alert")), "card-warn")
-            self.query_one("#events-card", Static).update(self._build_events_renderable())
+                card.display = True
+            else:
+                card = Static(self._build_iface_renderable(isnp), id=f"iface-card-{idx}", classes="iface-card")
+                self._iface_cards.append(card)
+                scroll.mount(card, before=self._events_card)
+            card.set_class(isnp["internet_status"] == "DOWN" and not self._snap.get("vpn_redirected"), "card-down")
+            card.set_class(bool(isnp.get("dns_alert")), "card-warn")
+
+        for idx in range(len(if_list), len(self._iface_cards)):
+            self._iface_cards[idx].display = False
 
     def _refresh_compact(self) -> None:
         snap = self._snap
@@ -647,7 +737,7 @@ class NetprobeApp(App[None]):
                 if res:
                     self._snap = self.monitor.get_snapshot()
                     self._refresh_ui()
-                    self._set_toast(res[1], THEME_OK if res[0] else THEME_ERR)
+                    self._set_toast(res[1], severity="information" if res[0] else "error")
             self.push_screen(HostFormModal(self.monitor, mode="add"), _after_add)
         elif action == "e":
             def _after_pick(choice: tuple[str, int] | None) -> None:
@@ -658,7 +748,7 @@ class NetprobeApp(App[None]):
                     if res:
                         self._snap = self.monitor.get_snapshot()
                         self._refresh_ui()
-                        self._set_toast(res[1], THEME_OK if res[0] else THEME_ERR)
+                        self._set_toast(res[1], severity="information" if res[0] else "error")
                 if kind == "dns":
                     self.push_screen(DnsFormModal(self.monitor), _after_edit)
                 elif kind == "internet":
@@ -668,21 +758,20 @@ class NetprobeApp(App[None]):
             self.push_screen(EditPickerModal(self.monitor), _after_pick)
         elif action == "d":
             if not self.monitor.config["custom_sites"]:
-                self._set_toast(tr(lang, "msg_no_sites"), THEME_WARN)
+                self._set_toast(tr(lang, "msg_no_sites"), severity="warning")
                 return
             def _after_rm(res: tuple[bool, str] | None) -> None:
                 if res:
                     self._snap = self.monitor.get_snapshot()
                     self._refresh_ui()
-                    self._set_toast(res[1], THEME_OK if res[0] else THEME_ERR)
+                    self._set_toast(res[1], severity="warning" if res[0] else "error")
             self.push_screen(RemoveHostModal(self.monitor), _after_rm)
         elif action == "i":
             def _after_ifaces(res: tuple[bool, str] | None) -> None:
                 if res:
                     self._snap = self.monitor.get_snapshot()
-                    self._rendered_iface_names = []
                     self._refresh_ui()
-                    self._set_toast(res[1], THEME_OK if res[0] else THEME_ERR)
+                    self._set_toast(res[1], severity="information" if res[0] else "error")
             self.push_screen(InterfacesModal(self.monitor), _after_ifaces)
         elif action == "h":
             self.push_screen(HistoryModal(self.monitor))
@@ -690,9 +779,8 @@ class NetprobeApp(App[None]):
             if bool(self.monitor.config.get("vpn_mode", False)):
                 self.monitor.set_vpn_mode(False)
                 self._snap = self.monitor.get_snapshot()
-                self._rendered_iface_names = []
                 self._refresh_ui()
-                self._set_toast("Modo VPN: OFF" if lang == "es" else "VPN Mode: OFF", THEME_MUTED)
+                self._set_toast("Modo VPN: OFF" if lang == "es" else "VPN Mode: OFF", severity="information")
             else:
                 ifaces_cfg = self.monitor.config.get("interfaces", ["default"])
                 if ifaces_cfg and ifaces_cfg != ["default"]:
@@ -700,41 +788,40 @@ class NetprobeApp(App[None]):
                         if choice == "default":
                             self.monitor.set_vpn_mode(True, use_temp_default=True)
                             self._snap = self.monitor.get_snapshot()
-                            self._rendered_iface_names = []
                             self._refresh_ui()
-                            self._set_toast("VPN: ON (Defecto SO)" if lang == "es" else "VPN: ON (OS Default)", THEME_ACCENT)
+                            self._set_toast("VPN: ON (Defecto SO)" if lang == "es" else "VPN: ON (OS Default)", severity="information")
                         elif choice == "keep":
                             self.monitor.set_vpn_mode(True, use_temp_default=False)
                             self._snap = self.monitor.get_snapshot()
                             self._refresh_ui()
-                            self._set_toast("VPN: ON", THEME_ACCENT)
+                            self._set_toast("VPN: ON", severity="information")
                     self.push_screen(VpnConfirmModal(lang), _after_vpn)
                 else:
                     self.monitor.set_vpn_mode(True, use_temp_default=False)
                     self._snap = self.monitor.get_snapshot()
                     self._refresh_ui()
-                    self._set_toast("Modo VPN: ON" if lang == "es" else "VPN Mode: ON", THEME_ACCENT)
+                    self._set_toast("Modo VPN: ON" if lang == "es" else "VPN Mode: ON", severity="information")
         elif action == "b":
             mode = self.monitor.toggle_alarm_mode()
             mode_lbl = tr(lang, "mode_continuity" if mode == "continuity" else "mode_events").lower()
             self._snap = self.monitor.get_snapshot()
-            self._set_toast(tr(lang, "msg_alarm_mode", mode=mode_lbl), THEME_ACCENT)
+            self._set_toast(tr(lang, "msg_alarm_mode", mode=mode_lbl), severity="information")
         elif action == "m":
             enabled = self.monitor.toggle_audio()
             self._snap = self.monitor.get_snapshot()
-            self._set_toast(tr(lang, "msg_audio_on" if enabled else "msg_audio_off"), THEME_ACCENT)
+            self._set_toast(tr(lang, "msg_audio_on" if enabled else "msg_audio_off"), severity="information")
         elif action == "v":
             vis = self.monitor.toggle_visual_mode()
             self._snap = self.monitor.get_snapshot()
             self._update_header_banner()
-            self._set_toast(tr(lang, "msg_visual_on" if vis else "msg_visual_off"), THEME_ACCENT)
+            self._set_toast(tr(lang, "msg_visual_on" if vis else "msg_visual_off"), severity="information")
         elif action == "l":
             new_lang = self.monitor.cycle_language()
             self._snap = self.monitor.get_snapshot()
             self._update_labels_for_lang(new_lang)
             self._refresh_ui()
             label = LANGUAGE_LABELS.get(new_lang, new_lang)
-            self._set_toast(tr(new_lang, "msg_lang_changed", label=label, code=new_lang.upper()), THEME_ACCENT)
+            self._set_toast(tr(new_lang, "msg_lang_changed", label=label, code=new_lang.upper()), severity="information")
         elif action == "c":
             def _after_credits(res: str | None) -> None:
                 if res == "reset":
@@ -745,9 +832,8 @@ class NetprobeApp(App[None]):
                 if confirmed:
                     msg = self.monitor.reset_to_defaults()
                     self._snap = self.monitor.get_snapshot()
-                    self._rendered_iface_names = []
                     self._refresh_ui()
-                    self._set_toast(msg, THEME_OK)
+                    self._set_toast(msg, severity="information")
             self.push_screen(ResetConfirmModal(lang), _after_reset)
         elif action == "?":
             def _after_menu(choice: str | None) -> None:

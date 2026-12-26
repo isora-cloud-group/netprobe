@@ -181,6 +181,7 @@ class AudioEngine:
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._playing = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._wav_cache: dict[str, tuple[bytes, int]] = {}
         self.available = True
         if check_on_init and not is_audio_available():
             self.available = False
@@ -235,12 +236,25 @@ class AudioEngine:
             self._playing.set()
             waveform = EVENT_WAVEFORMS.get(item, "sine")
             try:
-                for freq, dur in TONES.get(item, []):
-                    ok = self._player_fn(freq, dur, waveform) if self._takes_waveform else self._player_fn(freq, dur)
-                    if not ok and freq > 0:
+                steps = TONES.get(item, [])
+                if self._player_fn is play_tone and steps:
+                    cached = self._wav_cache.get(item)
+                    if cached is None:
+                        total_ms = sum(max(0, d) for _f, d in steps)
+                        cached = (_generate_sequence_wav(steps, waveform=waveform), total_ms)
+                        self._wav_cache[item] = cached
+                    ok = _play_wav_bytes(cached[0], cached[1])
+                    if not ok:
                         self.available = False
                         if self._on_audio_failure:
                             self._on_audio_failure()
-                        break
+                else:
+                    for freq, dur in steps:
+                        ok = self._player_fn(freq, dur, waveform) if self._takes_waveform else self._player_fn(freq, dur)
+                        if not ok and freq > 0:
+                            self.available = False
+                            if self._on_audio_failure:
+                                self._on_audio_failure()
+                            break
             finally:
                 self._playing.clear()

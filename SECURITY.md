@@ -3,7 +3,7 @@
 - **Repository:** `isora-cloud-group/netprobe`
 - **Security Operations:** `security@isora.com.co`
 - **General Contact:** `contact@isora.com.co`
-- **Revision:** `1.4.0-beta.1`
+- **Revision:** `1.4.1-beta.1`
 - **Status:** Active
 
 ---
