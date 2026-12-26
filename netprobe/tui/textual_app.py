@@ -1,9 +1,10 @@
-"""Main Textual application for Netprobe v1.4.0 with full mouse and keyboard support."""
+"""Main Textual application for Netprobe v1.5.0 with full mouse and keyboard support."""
 
 from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from rich.console import Group
@@ -32,11 +33,11 @@ from netprobe.models import (
     tr_resp,
 )
 from netprobe.tui.modals import (
+    AlarmConfigModal,
     ClientConnectModal,
     ConnectedClientsModal,
     CreditsModal,
     DnsFormModal,
-    EditPickerModal,
     GeneratedTokenModal,
     HistoryModal,
     HostFormModal,
@@ -44,12 +45,12 @@ from netprobe.tui.modals import (
     LoadingModal,
     ModalNavMixin,
     QuickMenuModal,
-    RemoveHostModal,
     ResetConfirmModal,
     RunModeModal,
     ServerConfigModal,
     ServerManagerModal,
     StopServersConfirmModal,
+    TargetsModal,
     ViewPickerModal,
     VpnConfirmModal,
     handle_modal_home_end,
@@ -75,24 +76,20 @@ _URL_WEB = "https://sandrapuerto.com"
 _URL_LINKEDIN = "https://www.linkedin.com/in/sandra-puerto"
 
 _HOTKEY_DEFS: tuple[tuple[str, str, str, str], ...] = (
-    ("a", "[A]", "hk_a", "tip_a"),
+    ("t", "[T]", "hk_t", "tip_t"),
     ("b", "[B]", "hk_b", "tip_b"),
     ("i", "[I]", "hk_i", "tip_i"),
     ("p", "[P]", "hk_p", "tip_p"),
     ("s", "[S]", "hk_s", "tip_s"),
-    ("e", "[E]", "hk_e", "tip_e"),
-    ("m", "[M]", "hk_m", "tip_m"),
     ("l", "[L]", "hk_l", "tip_l"),
     ("h", "[H]", "hk_h", "tip_h"),
     ("k", "[K]", "hk_k", "tip_k"),
-    ("d", "[D]", "hk_d", "tip_d"),
-    ("v", "[V]", "hk_v", "tip_v"),
+    ("r", "[R]", "hk_r_local", "tip_r"),
     ("c", "[C]", "hk_c", "tip_c"),
     ("q", "[Q]", "hk_q", "tip_q"),
-    ("r", "[R]", "hk_r_local", "tip_r"),
 )
 
-_TOOLTIP_BADGE_ACTIONS = frozenset({"a", "e", "d", "b", "m", "v", "p", "i", "s", "k", "r"})
+_TOOLTIP_BADGE_ACTIONS = frozenset({"t", "b", "p", "i", "s", "k", "r"})
 
 
 class HelpModal(ModalNavMixin[None]):
@@ -187,7 +184,9 @@ class NetprobeApp(App[None]):
         self._remote_snaps: dict[tuple[str, int], tuple[bool, dict[str, Any] | None]] = {}
         self._active_remote_key: tuple[str, int] | None = None
         self._remote_warned: bool = False
+        self._remote_alert_states: dict[tuple[str, int], str] = {}
         self._loading_modal: LoadingModal | None = None
+        self._last_srv_counts: tuple[int, int, int] = monitor.get_server_status_counts()
         self._was_outage: bool = False
         self._recovery_banner_until: float = 0.0
         self._iface_cards: list[Static] = []
@@ -201,13 +200,75 @@ class NetprobeApp(App[None]):
         return self.monitor.get_execution_mode() == "server"
 
     @staticmethod
-    def _hotkey_label(key_tag: str, desc: str, show_help_badge: bool = False) -> Text:
+    def _hotkey_label(
+        key_tag: str,
+        desc: str,
+        show_help_badge: bool = False,
+        pad_to: int = 0,
+    ) -> Text:
         t = Text(no_wrap=True, overflow="ellipsis")
         t.append(key_tag, style=f"bold {THEME_ACCENT}")
-        t.append(f" {desc}", style=THEME_MUTED)
+        raw_len = len(key_tag) + 1 + len(desc)
+        pad = max(0, pad_to - raw_len) if pad_to > 0 else 0
+        t.append(f" {desc}{' ' * pad}", style=THEME_MUTED)
         if show_help_badge:
             t.append("  ⓘ", style=f"bold {THEME_ACCENT}")
         return t
+
+    def _server_summary_text(self, lang: str) -> str:
+        base = tr(lang, "hk_r_server")
+        active, starting, failed = self.monitor.get_server_status_counts()
+        parts: list[str] = []
+        if active > 0:
+            parts.append(tr(lang, "srv_cnt_active_one" if active == 1 else "srv_cnt_active_many", n=active))
+        if starting > 0:
+            parts.append(tr(lang, "srv_cnt_starting", n=starting))
+        if failed > 0:
+            parts.append(tr(lang, "srv_cnt_failed_one" if failed == 1 else "srv_cnt_failed_many", n=failed))
+        return f"{base} ({', '.join(parts)})" if parts else base
+
+    def _resolve_hotkey_label_text(self, lang: str, act: str, key_name: str, tip_key: str) -> tuple[str, str]:
+        in_srv_mode = self._is_server_mode()
+        if act == "r":
+            if in_srv_mode:
+                return tr(lang, "hk_r_server"), tr(lang, "tip_r_server")
+            desc_key = "hk_r_remote" if self._view_remote else "hk_r_local"
+            return tr(lang, desc_key), tr(lang, tip_key)
+        if act == "k":
+            desc_key = "hk_k_server" if in_srv_mode else "hk_k"
+            eff_tip = "tip_k_server" if in_srv_mode else "tip_k"
+            return tr(lang, desc_key), tr(lang, eff_tip)
+        return tr(lang, key_name), tr(lang, tip_key)
+
+    def _hotkey_layout(self, lang: str, width: int) -> tuple[int, int, dict[int, int]]:
+        """Compute vertical-fill columns (max 3 rows per col on wide/medium) and max width per column."""
+        total = len(_HOTKEY_DEFS)
+        if width < 95:
+            num_cols = 2
+            rows_per_col = (total + 1) // 2
+        else:
+            rows_per_col = 3
+            num_cols = max(1, (total + rows_per_col - 1) // rows_per_col)
+        widths: dict[int, int] = {}
+        for idx, (act, key_tag, key_name, tip_key) in enumerate(_HOTKEY_DEFS):
+            desc_txt, _ = self._resolve_hotkey_label_text(lang, act, key_name, tip_key)
+            label_len = len(key_tag) + 1 + len(desc_txt)
+            col = idx // rows_per_col
+            if label_len > widths.get(col, 0):
+                widths[col] = label_len
+        return num_cols, rows_per_col, widths
+
+    @staticmethod
+    def _grid_ordered_hotkeys(num_cols: int, rows_per_col: int) -> list[tuple[int, tuple[str, str, str, str]]]:
+        """Return (logical_idx, def) ordered row-by-row so Grid fills vertically by column."""
+        ordered: list[tuple[int, tuple[str, str, str, str]]] = []
+        total = len(_HOTKEY_DEFS)
+        for r in range(rows_per_col):
+            for c in range(num_cols):
+                idx = c * rows_per_col + r
+                if idx < total:
+                    ordered.append((idx, _HOTKEY_DEFS[idx]))
+        return ordered
 
     @staticmethod
     def _header_icon_renderable() -> Text:
@@ -254,23 +315,20 @@ class NetprobeApp(App[None]):
             with Vertical(id="bottom-dock"):
                 yield Static("", id="status-toast-row")
                 with Grid(id="hotkeys-grid"):
-                    in_srv_mode = self._is_server_mode()
-                    for act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
-                        if act == "k":
-                            eff_key_name = "hk_k_server" if in_srv_mode else "hk_k"
-                            eff_tip_key = "tip_k_server" if in_srv_mode else "tip_k"
-                        elif act == "r":
-                            eff_key_name = "hk_r_server" if in_srv_mode else "hk_r_local"
-                            eff_tip_key = "tip_r_server" if in_srv_mode else "tip_r"
-                        else:
-                            eff_key_name = key_name
-                            eff_tip_key = tip_key
+                    num_cols, rows_per_col, col_widths = self._hotkey_layout(lang, self.size.width or 120)
+                    for idx, (act, key_tag, key_name, tip_key) in self._grid_ordered_hotkeys(num_cols, rows_per_col):
+                        desc_txt, tip_txt = self._resolve_hotkey_label_text(lang, act, key_name, tip_key)
                         btn = Button(
-                            self._hotkey_label(key_tag, tr(lang, eff_key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS)),
+                            self._hotkey_label(
+                                key_tag,
+                                desc_txt,
+                                show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS),
+                                pad_to=col_widths.get(idx // rows_per_col, 0),
+                            ),
                             id=f"hk-{act}",
                             classes="hotkey-btn",
                         )
-                        btn.tooltip = tr(lang, eff_tip_key)
+                        btn.tooltip = tip_txt
                         yield btn
                 yield Static(self._footer_renderable(lang, self.size.width), id="footer-bar")
 
@@ -294,13 +352,13 @@ class NetprobeApp(App[None]):
             footer_line.append(" · ", style=THEME_MUTED)
             footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
         elif width >= 50:
-            footer_line.append("© 2026 Netprobe · ICG", style=THEME_MUTED)
+            footer_line.append("© 2026 Sandra Puerto", style=THEME_MUTED)
             footer_line.append("  |  ", style=THEME_BORDER)
             footer_line.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
             footer_line.append(" · ", style=THEME_MUTED)
             footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
         else:
-            footer_line.append("© 2026 Netprobe · ICG", style=THEME_MUTED)
+            footer_line.append("© 2026 Sandra Puerto", style=THEME_MUTED)
         return footer_line
 
     def on_mount(self) -> None:
@@ -312,6 +370,7 @@ class NetprobeApp(App[None]):
             self._mon_thread = threading.Thread(target=self._monitor_loop, daemon=True)
             self._mon_thread.start()
         self.set_interval(0.5, self._tick_ui)
+        self.set_interval(1.0, self._tick_clock)
 
     def on_unmount(self) -> None:
         self._stop_event.set()
@@ -353,19 +412,94 @@ class NetprobeApp(App[None]):
         if not self._view_remote:
             self._refresh_ui()
 
+    @staticmethod
+    def _remote_snap_severity(ok: bool, r_snap: dict[str, Any] | None) -> str:
+        """Classify a remote server snapshot severity: OK, SITE_DOWN, DOWN, or SERVER_DOWN."""
+        if not ok:
+            return "SERVER_DOWN"
+        if r_snap is None:
+            return "OK"
+        if r_snap.get("internet_status") == "DOWN" or r_snap.get("dns_alert") or r_snap.get("flash") == "DOWN":
+            return "DOWN"
+        for cs in r_snap.get("custom_sites") or []:
+            if getattr(cs, "status", "") == "DOWN":
+                return "SITE_DOWN"
+        return "OK"
+
+    def _evaluate_remote_audio(self, prev_states: dict[tuple[str, int], str]) -> None:
+        """Trigger client-local audio exclusively from client alarm settings."""
+        if self.monitor.get_execution_mode() != "client":
+            return
+        if not bool(self.monitor.config.get("audio_enabled", True)):
+            return
+        alarm_mode = str(self.monitor.config.get("alarm_mode", "continuity"))
+        has_any_alert = False
+        new_severe = False
+        new_site = False
+        any_recovered = False
+        for key, sev in self._remote_alert_states.items():
+            prev_sev = prev_states.get(key, "OK")
+            if sev != "OK":
+                has_any_alert = True
+                if prev_sev == "OK":
+                    if sev in ("SERVER_DOWN", "DOWN"):
+                        new_severe = True
+                    else:
+                        new_site = True
+            elif prev_sev != "OK":
+                any_recovered = True
+
+        if new_severe:
+            self.monitor.audio.enqueue("INTERNET_DOWN")
+        elif new_site:
+            self.monitor.audio.enqueue("SITE_DOWN")
+        elif alarm_mode == "continuity" and has_any_alert:
+            self.monitor.audio.enqueue("CONTINUITY_PULSE", is_pulse=True)
+        elif alarm_mode == "events" and any_recovered and not has_any_alert:
+            self.monitor.audio.enqueue("RECOVERY")
+
     def on_remote_snapshot_updated(self, message: RemoteSnapshotUpdated) -> None:
         lang = self.monitor.language
+        prev_key = self._active_remote_key
+        prev_states = dict(self._remote_alert_states)
+        first_new_alert: tuple[str, int] | None = None
         for key, (ok, r_snap) in message.results.items():
             prev = self._remote_snaps.get(key)
             kept_snap = r_snap if (ok and r_snap is not None) else (prev[1] if prev else None)
             self._remote_snaps[key] = (ok, kept_snap)
+            cur_sev = self._remote_snap_severity(ok, kept_snap)
+            prev_sev = prev_states.get(key, "OK")
+            self._remote_alert_states[key] = cur_sev
+            if first_new_alert is None and prev_sev == "OK" and cur_sev != "OK":
+                first_new_alert = key
+
+        # Auto-switch view to the first affected remote server on outage/server_down
+        target_alert_key = first_new_alert
+        if target_alert_key is None:
+            active_sev = self._remote_alert_states.get(prev_key, "OK") if prev_key is not None else "OK"
+            if prev_key is None or active_sev == "OK":
+                for key, sev in self._remote_alert_states.items():
+                    if sev != "OK":
+                        target_alert_key = key
+                        break
+
+        auto_switched = False
+        if target_alert_key is not None and target_alert_key != self._active_remote_key:
+            self._active_remote_key = target_alert_key
+            self._remote_warned = False
+            auto_switched = True
+            self.hide_loading()
+            self._update_labels_for_lang(lang)
+
+        self._evaluate_remote_audio(prev_states)
+
         if self._active_remote_key is not None:
             r_host, r_port = self._active_remote_key
             cur_ok, _ = self._remote_snaps.get(self._active_remote_key, (False, None))
             if cur_ok:
                 self._remote_warned = False
                 self.hide_loading()
-            elif not self._remote_warned:
+            elif not auto_switched and prev_key == self._active_remote_key and not self._remote_warned:
                 self._remote_warned = True
                 self.show_loading(
                     tr(lang, "loading_reconnecting", host=r_host, port=r_port),
@@ -423,10 +557,53 @@ class NetprobeApp(App[None]):
                 return snap
         return self._snap
 
+    def _tick_clock(self) -> None:
+        if not self.is_mounted:
+            return
+        if self.has_class("compact-mode"):
+            self.query_one("#compact-header", Static).update(self._build_compact_header())
+        else:
+            self.query_one("#diag-bar", Static).update(self._build_diag_bar())
+
+    @staticmethod
+    def _format_local_clock() -> str:
+        now_dt = datetime.now().astimezone()
+        off = now_dt.utcoffset()
+        if off is not None:
+            total_mins = int(off.total_seconds() // 60)
+            sign = "+" if total_mins >= 0 else "-"
+            hh, mm = divmod(abs(total_mins), 60)
+            tz_str = f"UTC{sign}{hh:02d}:{mm:02d}"
+        else:
+            tz_str = "UTC"
+        return f"{now_dt.strftime('%H:%M:%S')} ({tz_str})"
+
+    def _build_compact_header(self) -> Text:
+        snap = self._active_snap()
+        vpn_mode = bool(snap.get("vpn_mode", False))
+        if_list = snap.get("interfaces") or []
+        total_if = len(if_list)
+        up_if = sum(1 for i in if_list if i["internet_status"] != "DOWN")
+
+        hdr = Text(no_wrap=True, overflow="ellipsis", justify="center")
+        hdr.append("NETPROBE", style=f"bold {THEME_ACCENT}")
+        hdr.append(" · ", style=THEME_BORDER)
+        hdr.append("VPN:ON" if vpn_mode else "VPN:OFF", style=f"bold {THEME_ACCENT}" if vpn_mode else THEME_MUTED)
+        hdr.append(" · ", style=THEME_BORDER)
+        hdr.append(f"OK {up_if}/{total_if}", style=f"bold {THEME_OK}" if up_if == total_if else f"bold {THEME_ERR}")
+        hdr.append("\n")
+        hdr.append(self._format_local_clock(), style=THEME_MUTED)
+        return hdr
+
     def _tick_ui(self) -> None:
         if self._recovery_banner_until and time.monotonic() >= self._recovery_banner_until:
             self._recovery_banner_until = 0.0
             self._update_header_banner()
+        cur_counts = self.monitor.get_server_status_counts()
+        if cur_counts != self._last_srv_counts:
+            self._last_srv_counts = cur_counts
+            self._update_labels_for_lang(self.monitor.language)
+            self._refresh_ui()
 
     def _on_notify(self, event: Any) -> None:
         """Evict oldest notification so at most 2 toasts are ever visible at once."""
@@ -465,12 +642,11 @@ class NetprobeApp(App[None]):
         self.set_class(is_compact, "compact-mode")
         grid = self.query_one("#hotkeys-grid", Grid)
         grid.set_class(not is_compact and width < 95, "cols-2")
-        grid.set_class(not is_compact and 95 <= width < 115, "cols-4")
 
     def on_resize(self, event: events.Resize) -> None:
         self._apply_responsive_classes(event.size.width)
         lang = self._snap.get("language", "en")
-        self.query_one("#footer-bar", Static).update(self._footer_renderable(lang, event.size.width))
+        self._update_labels_for_lang(lang, width=event.size.width)
         self._refresh_ui(width=event.size.width)
 
     def _down_custom_sites(self) -> list[TargetState]:
@@ -498,8 +674,15 @@ class NetprobeApp(App[None]):
         alert_lbl = self.query_one("#header-alert-text", Static)
         snap = self._active_snap()
         lang = snap.get("language", "en")
+        # Client alarm settings always govern visual alerts (never remote server's setting)
+        local_visual = bool(self._snap.get("visual_mode"))
+        remote_down = False
+        if self._active_remote_key is not None:
+            r_ok, _ = self._remote_snaps.get(self._active_remote_key, (False, None))
+            remote_down = not r_ok
         base_down = bool(
-            snap.get("internet_status") == "DOWN"
+            remote_down
+            or snap.get("internet_status") == "DOWN"
             or snap.get("dns_alert")
             or snap.get("flash") == "DOWN"
         )
@@ -507,15 +690,23 @@ class NetprobeApp(App[None]):
         has_outage = base_down or bool(down_services)
         if has_outage:
             self._recovery_banner_until = 0.0
-        elif self._was_outage and snap.get("visual_mode"):
+        elif self._was_outage and local_visual:
             self._recovery_banner_until = time.monotonic() + 3.5
         self._was_outage = has_outage
 
         header.remove_class("alert-down", "alert-service-down", "alert-recovery")
-        if snap.get("visual_mode") and base_down:
+        if remote_down:
+            r_host, r_port = self._active_remote_key  # type: ignore[misc]
+            r_name = self.monitor.get_remote_client_name(r_host, r_port)
+            if r_name:
+                alert_lbl.update(tr(lang, "alert_banner_server_down_named", name=r_name, host=r_host, port=r_port))
+            else:
+                alert_lbl.update(tr(lang, "alert_banner_server_down", host=r_host, port=r_port))
+            header.add_class("alert-down")
+        elif local_visual and base_down:
             alert_lbl.update(tr(lang, "alert_banner_down"))
             header.add_class("alert-down")
-        elif snap.get("visual_mode") and down_services:
+        elif local_visual and down_services:
             if len(down_services) == 1:
                 svc = down_services[0]
                 dest = svc.host if svc.method in ("icmp", "dns") else f"{svc.host}:{svc.port}"
@@ -524,40 +715,38 @@ class NetprobeApp(App[None]):
                 msg = tr(lang, "alert_banner_service_many", count=len(down_services))
             alert_lbl.update(msg)
             header.add_class("alert-service-down")
-        elif snap.get("visual_mode") and (
+        elif local_visual and (
             (self._recovery_banner_until and time.monotonic() < self._recovery_banner_until)
             or snap.get("flash") == "RECOVERY"
         ):
             alert_lbl.update(tr(lang, "alert_banner_recovery"))
             header.add_class("alert-recovery")
 
-    def _update_labels_for_lang(self, lang: str) -> None:
+    def _update_labels_for_lang(self, lang: str, width: int | None = None) -> None:
         self.query_one("#header-titles", Static).update(self._header_titles_renderable(lang))
-        in_srv_mode = self._is_server_mode()
-        for act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
+        eff_w = width if width is not None else (self.size.width or 120)
+        num_cols, rows_per_col, col_widths = self._hotkey_layout(lang, eff_w)
+        grid = self.query_one("#hotkeys-grid", Grid)
+        ordered = self._grid_ordered_hotkeys(num_cols, rows_per_col)
+        for pos, (idx, (act, key_tag, key_name, tip_key)) in enumerate(ordered):
             btn = self.query_one(f"#hk-{act}", Button)
-            if act == "r":
-                if in_srv_mode:
-                    eff_key_name = "hk_r_server"
-                    eff_tip_key = "tip_r_server"
-                else:
-                    eff_key_name = "hk_r_remote" if self._view_remote else "hk_r_local"
-                    eff_tip_key = tip_key
-            elif act == "k":
-                eff_key_name = "hk_k_server" if in_srv_mode else "hk_k"
-                eff_tip_key = "tip_k_server" if in_srv_mode else "tip_k"
-            else:
-                eff_key_name = key_name
-                eff_tip_key = tip_key
-            btn.label = self._hotkey_label(key_tag, tr(lang, eff_key_name), show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS))
-            btn.tooltip = tr(lang, eff_tip_key)
+            desc_txt, tip_txt = self._resolve_hotkey_label_text(lang, act, key_name, tip_key)
+            btn.label = self._hotkey_label(
+                key_tag,
+                desc_txt,
+                show_help_badge=(act in _TOOLTIP_BADGE_ACTIONS),
+                pad_to=col_widths.get(idx // rows_per_col, 0),
+            )
+            btn.tooltip = tip_txt
+            if pos < len(grid.children) and grid.children[pos] is not btn:
+                grid.move_child(btn, before=pos)
             if act == "r":
                 btn.disabled = False
                 btn.display = True
         self.query_one("#cmp-menu", Button).label = self._hotkey_label("[?]", tr(lang, "cmp_menu"))
         self.query_one("#cmp-vpn", Button).label = self._hotkey_label("[P]", "VPN")
         self.query_one("#cmp-quit", Button).label = self._hotkey_label("[Q]", tr(lang, "hk_q"))
-        self.query_one("#footer-bar", Static).update(self._footer_renderable(lang, self.size.width))
+        self.query_one("#footer-bar", Static).update(self._footer_renderable(lang, eff_w))
 
     def _update_status_row(self) -> None:
         snap = self._snap
@@ -591,13 +780,29 @@ class NetprobeApp(App[None]):
 
         line1_left = Text(no_wrap=True, overflow="ellipsis")
         line1_left.append(tr(lang, "panel_header_title"), style=f"bold {THEME_ACCENT}")
+        remote_down_hdr = False
+        if self._active_remote_key is not None:
+            rh, rp = self._active_remote_key
+            rok, _ = self._remote_snaps.get(self._active_remote_key, (False, None))
+            rname = self.monitor.get_remote_client_name(rh, rp)
+            has_crit_down = (not rok) or snap.get("internet_status") == "DOWN" or any(
+                i["internet_status"] == "DOWN" for i in iface_snaps
+            )
+            if has_crit_down:
+                remote_down_hdr = True
+
         if self._active_remote_key is not None:
             r_host, r_port = self._active_remote_key
             r_ok, _ = self._remote_snaps.get(self._active_remote_key, (False, None))
-            badge_key = "remote_badge" if r_ok else "remote_disconnected_badge"
-            badge_style = f"bold {THEME_ACCENT}" if r_ok else f"bold {THEME_WARN}"
+            r_name = self.monitor.get_remote_client_name(r_host, r_port)
             line1_left.append("  [", style=THEME_BORDER)
-            line1_left.append(tr(lang, badge_key, host=r_host, port=r_port), style=badge_style)
+            if remote_down_hdr:
+                line1_left.append(tr(lang, "remote_offline_badge"), style=f"bold {THEME_WARN}")
+            else:
+                badge_key = "remote_badge" if r_ok else "remote_disconnected_badge"
+                badge_style = f"bold {THEME_ACCENT}" if r_ok else f"bold {THEME_WARN}"
+                disp_host = f"{r_name} · {r_host}" if r_name else r_host
+                line1_left.append(tr(lang, badge_key, host=disp_host, port=r_port), style=badge_style)
             line1_left.append("]", style=THEME_BORDER)
         elif not self.monitor.remote_manager.has_running() and self.monitor.list_remote_clients():
             line1_left.append("  [", style=THEME_BORDER)
@@ -605,7 +810,15 @@ class NetprobeApp(App[None]):
             line1_left.append("]", style=THEME_BORDER)
         line1_left.append("  ·  ", style=THEME_BORDER)
 
-        if is_multi:
+        if remote_down_hdr:
+            rh, rp = self._active_remote_key  # type: ignore[misc]
+            rname = self.monitor.get_remote_client_name(rh, rp)
+            r_msg = tr(lang, "remote_down_named", name=rname, host=rh, port=rp) if rname else tr(lang, "remote_down_unnamed", host=rh, port=rp)
+            line1_left.append(f"● {r_msg}", style=f"bold {THEME_ERR}")
+
+        if remote_down_hdr:
+            pass
+        elif is_multi:
             total = len(iface_snaps)
             down_ifaces = [i for i in iface_snaps if i["internet_status"] == "DOWN"]
             down_count = len(down_ifaces)
@@ -636,13 +849,26 @@ class NetprobeApp(App[None]):
                 line1_left.append(f"● {tr(lang, 'banner_ok')}", style=f"bold {THEME_OK}")
 
         vpn_badge = Text(no_wrap=True)
-        if not self._view_remote and self.monitor.remote_manager.has_running():
-            running_srvs = self.monitor.remote_manager.running_servers()
-            if len(running_srvs) == 1:
-                srv = running_srvs[0]
-                vpn_badge.append(tr(lang, "server_badge", host=srv.host, port=srv.port), style=f"bold {THEME_OK}")
+        if not self._view_remote and self._is_server_mode():
+            active, starting, failed = self.monitor.get_server_status_counts()
+            parts: list[str] = []
+            if active > 0:
+                parts.append(tr(lang, "srv_cnt_active_one" if active == 1 else "srv_cnt_active_many", n=active).upper())
+            if starting > 0:
+                parts.append(tr(lang, "srv_cnt_starting", n=starting).upper())
+            if failed > 0:
+                parts.append(tr(lang, "srv_cnt_failed_one" if failed == 1 else "srv_cnt_failed_many", n=failed).upper())
+            status_txt = ", ".join(parts) if parts else tr(lang, "server_badge_stopped")
+            prefix = "SRV" if self.size.width < 70 else tr(lang, "server_badge_prefix")
+            if failed > 0:
+                badge_style = f"bold {THEME_ERR}" if active == 0 else f"bold {THEME_WARN}"
+            elif starting > 0:
+                badge_style = f"bold {THEME_ACCENT}"
+            elif active > 0:
+                badge_style = f"bold {THEME_OK}"
             else:
-                vpn_badge.append(tr(lang, "server_badge_multi", count=len(running_srvs)), style=f"bold {THEME_OK}")
+                badge_style = THEME_MUTED
+            vpn_badge.append(f"{prefix}: {status_txt}", style=badge_style)
             vpn_badge.append("  |  ", style=THEME_BORDER)
         vpn_badge.append(
             "VPN: ON" if vpn_mode else "VPN: OFF",
@@ -662,7 +888,10 @@ class NetprobeApp(App[None]):
             kpi_left.append("  |  ", style=THEME_BORDER)
             kpi_left.append(tr(lang, "stat_last_outage", summary=snap["last_reconnect"]), style=THEME_WARN)
 
-        kpi_right = Text(tr(lang, "stat_session", dur=format_duration(snap["uptime_s"])), style=THEME_MUTED, no_wrap=True)
+        kpi_right = Text(no_wrap=True)
+        kpi_right.append(tr(lang, "stat_session", dur=format_duration(snap["uptime_s"])), style=THEME_MUTED)
+        kpi_right.append("  ·  ", style=THEME_BORDER)
+        kpi_right.append(self._format_local_clock(), style=THEME_MUTED)
 
         kpi_grid = Table.grid(expand=True)
         kpi_grid.add_column(ratio=1)
@@ -937,22 +1166,13 @@ class NetprobeApp(App[None]):
             self._iface_cards[idx].display = False
 
     def _refresh_compact(self) -> None:
+        hdr = self._build_compact_header()
+        self.query_one("#compact-header", Static).update(hdr)
+
         snap = self._active_snap()
         lang = snap.get("language", "en")
         profile = snap.get("profile")
-        vpn_mode = bool(snap.get("vpn_mode", False))
         if_list = snap.get("interfaces") or []
-        total_if = len(if_list)
-        up_if = sum(1 for i in if_list if i["internet_status"] != "DOWN")
-
-        hdr = Text(no_wrap=True, overflow="ellipsis", justify="center")
-        hdr.append("NETPROBE", style=f"bold {THEME_ACCENT}")
-        hdr.append(" · ", style=THEME_BORDER)
-        hdr.append("VPN:ON" if vpn_mode else "VPN:OFF", style=f"bold {THEME_ACCENT}" if vpn_mode else THEME_MUTED)
-        hdr.append(" · ", style=THEME_BORDER)
-        hdr.append(f"OK {up_if}/{total_if}", style=f"bold {THEME_OK}" if up_if == total_if else f"bold {THEME_ERR}")
-        self.query_one("#compact-header", Static).update(hdr)
-
         body_scroll = self.query_one("#compact-body", VerticalScroll)
         body_scroll.remove_children()
         tbl = Table.grid(expand=True)
@@ -1010,40 +1230,13 @@ class NetprobeApp(App[None]):
         lang = self.monitor.language
         if action == "q":
             self.exit()
-        elif action == "a":
-            def _after_add(res: tuple[bool, str] | None) -> None:
-                if res:
-                    self._snap = self.monitor.get_snapshot()
-                    self._refresh_ui()
-                    self._set_toast(res[1], severity="information" if res[0] else "error")
-            self.push_screen(HostFormModal(self.monitor, mode="add"), _after_add)
-        elif action == "e":
-            def _after_pick(choice: tuple[str, int] | None) -> None:
-                if not choice:
-                    return
-                kind, real_idx = choice
-                def _after_edit(res: tuple[bool, str] | None) -> None:
-                    if res:
-                        self._snap = self.monitor.get_snapshot()
-                        self._refresh_ui()
-                        self._set_toast(res[1], severity="information" if res[0] else "error")
-                if kind == "dns":
-                    self.push_screen(DnsFormModal(self.monitor), _after_edit)
-                elif kind == "internet":
-                    self.push_screen(HostFormModal(self.monitor, mode="edit_ref", edit_index=real_idx), _after_edit)
-                else:
-                    self.push_screen(HostFormModal(self.monitor, mode="edit_service", edit_index=real_idx), _after_edit)
-            self.push_screen(EditPickerModal(self.monitor), _after_pick)
-        elif action == "d":
-            if not self.monitor.config["custom_sites"] and not self.monitor.config["internet_references"]:
-                self._set_toast(tr(lang, "msg_no_sites"), severity="warning")
-                return
-            def _after_rm(res: tuple[bool, str] | None) -> None:
-                if res:
-                    self._snap = self.monitor.get_snapshot()
-                    self._refresh_ui()
-                    self._set_toast(res[1], severity="warning" if res[0] else "error")
-            self.push_screen(RemoveHostModal(self.monitor), _after_rm)
+        elif action == "t":
+            def _on_targets_changed(msg: str, severity: str = "information") -> None:
+                self._snap = self.monitor.get_snapshot()
+                self._refresh_ui()
+                if msg:
+                    self._set_toast(msg, severity=severity)
+            self.push_screen(TargetsModal(self.monitor, on_changed=_on_targets_changed))
         elif action == "i":
             def _after_ifaces(res: tuple[bool, str] | None) -> None:
                 if res:
@@ -1080,10 +1273,11 @@ class NetprobeApp(App[None]):
                     self._refresh_ui()
                     self._set_toast(tr(lang, "msg_vpn_on"), severity="information")
         elif action == "b":
-            mode = self.monitor.toggle_alarm_mode()
-            mode_lbl = tr(lang, "mode_continuity" if mode == "continuity" else "mode_events").lower()
-            self._snap = self.monitor.get_snapshot()
-            self._set_toast(tr(lang, "msg_alarm_mode", mode=mode_lbl), severity="information")
+            def _on_alarm_changed(_msg: str = "") -> None:
+                self._snap = self.monitor.get_snapshot()
+                self._update_status_row()
+                self._update_header_banner()
+            self.push_screen(AlarmConfigModal(self.monitor, on_changed=_on_alarm_changed))
         elif action == "m":
             enabled = self.monitor.toggle_audio()
             self._snap = self.monitor.get_snapshot()
@@ -1289,7 +1483,7 @@ class NetprobeApp(App[None]):
         elif key == "f1":
             event.stop()
             self._trigger_action("f1")
-        elif key in ("a", "e", "d", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r"):
+        elif key in ("t", "i", "h", "p", "b", "m", "v", "l", "c", "x", "q", "s", "k", "r"):
             event.stop()
             self._trigger_action(key)
         elif key in ("up", "down", "pageup", "pagedown", "home", "end"):

@@ -122,9 +122,22 @@ class ContinuityMonitor:
         self._config_generation: int = 0
         self.conn_logger = ConnectionLogger(self.logger.path.parent / CONNECTIONS_LOG_FILENAME)
         self.remote_manager = RemoteServerManager()
-        for srv_cfg in list(self.config.get("remote_servers") or []):
-            if isinstance(srv_cfg, dict) and srv_cfg.get("enabled"):
-                self._auto_start_remote_server(srv_cfg)
+        enabled_servers = [
+            dict(srv_cfg)
+            for srv_cfg in (self.config.get("remote_servers") or [])
+            if isinstance(srv_cfg, dict) and srv_cfg.get("enabled")
+        ]
+        if enabled_servers:
+            for srv_cfg in enabled_servers:
+                h = str(srv_cfg.get("host", "")).strip()
+                p = int(srv_cfg.get("port", 8787))
+                sid = str(srv_cfg.get("id") or f"{h}:{p}")
+                self.remote_manager.set_state(sid, "starting")
+            threading.Thread(
+                target=self._start_enabled_servers_bg,
+                args=(enabled_servers,),
+                daemon=True,
+            ).start()
 
     @property
     def remote_server(self) -> RemoteStatusServer | None:
@@ -984,11 +997,15 @@ class ContinuityMonitor:
         return self.config_path.parent / ".netprobe.key"
 
     def get_execution_mode(self) -> str:
-        """Return 'server' if active servers are running or execution_mode is set to 'server', else 'client'."""
-        if self.remote_manager.has_running():
+        """Return 'server' if active/starting servers exist or execution_mode is 'server', else 'client'."""
+        if self.remote_manager.has_running() or self.remote_manager.has_starting():
             return "server"
         mode = str(self.config.get("execution_mode", "client")).strip().lower()
         return "server" if mode == "server" else "client"
+
+    def get_server_status_counts(self) -> tuple[int, int, int]:
+        """Return (active, starting, failed) server counts."""
+        return self.remote_manager.status_counts()
 
     def set_execution_mode(self, mode: str) -> None:
         """Persist execution_mode ('server' or 'client') without altering saved server configs."""
@@ -1015,6 +1032,7 @@ class ContinuityMonitor:
             port = int(s.get("port", 8787))
             sid = str(s.get("id") or f"{host}:{port}")
             live = self.remote_manager.get(sid)
+            st, err = self.remote_manager.get_state(sid)
             out.append({
                 "id": sid,
                 "name": str(s.get("name") or host),
@@ -1024,21 +1042,40 @@ class ContinuityMonitor:
                 "use_auth": bool(s.get("use_auth", True)),
                 "enabled": bool(s.get("enabled", False)),
                 "running": bool(live and live.running),
+                "state": st,
+                "error": err,
             })
         return out
+
+    def _start_enabled_servers_bg(self, enabled_servers: list[dict[str, Any]]) -> None:
+        """Start all enabled servers concurrently in background threads without blocking app boot."""
+        threads: list[threading.Thread] = []
+        for srv_cfg in enabled_servers:
+            t = threading.Thread(target=self._auto_start_remote_server, args=(srv_cfg,), daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join(timeout=5.0)
 
     def _auto_start_remote_server(self, srv_cfg: dict[str, Any]) -> None:
         host = str(srv_cfg.get("host", "")).strip()
         port = int(srv_cfg.get("port", 8787))
+        sid = str(srv_cfg.get("id") or f"{host}:{port}")
         name = str(srv_cfg.get("name") or host)
         use_auth = bool(srv_cfg.get("use_auth", True))
         token = decrypt_token(str(srv_cfg.get("token_enc", "")), key_path=self._remote_key_path()) if use_auth else ""
         if not host or (use_auth and not token):
+            err_msg = tr(self.language, "srv_err_missing_token", detail=sid)
+            self.remote_manager.set_state(sid, "failed", err_msg)
+            self.conn_logger.record("SERVER_START_FAILED", sid, err_msg, server_ip=host, server_port=port)
             return
         active_ids = {s.server_id for s in self.remote_manager.running_servers()}
         ok, err_key, detail = validate_server_bind(host, port, existing_ids=active_ids)
         if not ok:
-            self._add_warning(tr(self.language, err_key, detail=detail, port=detail))
+            err_msg = tr(self.language, err_key, detail=detail, port=detail)
+            self.remote_manager.set_state(sid, "failed", err_msg)
+            self.conn_logger.record("SERVER_START_FAILED", sid, err_msg, server_ip=host, server_port=port)
+            self._add_warning(err_msg)
             return
         srv = RemoteStatusServer(
             host,
@@ -1052,9 +1089,18 @@ class ContinuityMonitor:
         try:
             srv.start()
             self.remote_manager.add(srv)
-            self.conn_logger.record("SERVER_STARTED", srv.server_id, f"srv {srv.server_id} (auth={'ON' if use_auth else 'OFF'})")
+            self.conn_logger.record(
+                "SERVER_STARTED",
+                srv.server_id,
+                f"auth={'ON' if use_auth else 'OFF'}",
+                server_ip=srv.host,
+                server_port=srv.port,
+            )
         except OSError as exc:
-            self._add_warning(str(exc))
+            err_msg = f"{type(exc).__name__}: {exc}"
+            self.remote_manager.set_state(sid, "failed", err_msg)
+            self.conn_logger.record("SERVER_START_FAILED", sid, err_msg, server_ip=host, server_port=port)
+            self._add_warning(err_msg)
 
     def add_and_start_remote_server(
         self,
@@ -1131,7 +1177,10 @@ class ContinuityMonitor:
         active_ids = {s.server_id for s in self.remote_manager.running_servers()}
         ok, err_key, detail = validate_server_bind(host, port, existing_ids=active_ids)
         if not ok:
-            return False, tr(lang, err_key, detail=detail, port=detail)
+            err_msg = tr(lang, err_key, detail=detail, port=detail)
+            self.remote_manager.set_state(server_id, "failed", err_msg)
+            self.conn_logger.record("SERVER_START_FAILED", server_id, err_msg, server_ip=host, server_port=port)
+            return False, err_msg
         srv = RemoteStatusServer(
             host,
             port,
@@ -1144,7 +1193,10 @@ class ContinuityMonitor:
         try:
             srv.start()
         except OSError as exc:
-            return False, tr(lang, "srv_err_bind_conflict", detail=f"{server_id} ({exc})")
+            err_msg = tr(lang, "srv_err_bind_conflict", detail=f"{server_id} ({type(exc).__name__}: {exc})")
+            self.remote_manager.set_state(server_id, "failed", err_msg)
+            self.conn_logger.record("SERVER_START_FAILED", server_id, err_msg, server_ip=host, server_port=port)
+            return False, err_msg
         self.remote_manager.add(srv)
         self.conn_logger.record("SERVER_STARTED", srv.server_id, f"srv {srv.server_id} (auth={'ON' if use_auth else 'OFF'})")
         with self._lock:
@@ -1158,7 +1210,7 @@ class ContinuityMonitor:
         """Stop a specific running server instance by id and persist disabled state."""
         srv = self.remote_manager.stop(server_id)
         if srv is not None:
-            self.conn_logger.record("SERVER_STOPPED", srv.server_id, f"srv {srv.server_id}")
+            self.conn_logger.record("SERVER_STOPPED", srv.server_id, "", server_ip=srv.host, server_port=srv.port)
         with self._lock:
             for s in self.config.get("remote_servers", []):
                 if isinstance(s, dict) and str(s.get("id") or f"{s.get('host')}:{s.get('port')}") == server_id:
@@ -1170,8 +1222,9 @@ class ContinuityMonitor:
     def remove_remote_server_by_id(self, server_id: str) -> tuple[bool, str]:
         """Stop (if active) and remove a configured server instance by id."""
         srv = self.remote_manager.stop(server_id)
+        self.remote_manager.clear_state(server_id)
         if srv is not None:
-            self.conn_logger.record("SERVER_STOPPED", srv.server_id, f"srv {srv.server_id}")
+            self.conn_logger.record("SERVER_STOPPED", srv.server_id, "", server_ip=srv.host, server_port=srv.port)
         with self._lock:
             servers = [
                 dict(s)
@@ -1238,7 +1291,7 @@ class ContinuityMonitor:
         if was_running:
             stopped = self.remote_manager.stop(old_id)
             if stopped is not None:
-                self.conn_logger.record("SERVER_STOPPED", stopped.server_id, f"srv {stopped.server_id}")
+                self.conn_logger.record("SERVER_STOPPED", stopped.server_id, "", server_ip=stopped.host, server_port=stopped.port)
             if new_id == old_id:
                 ok, err_key, detail = validate_server_bind(clean_ip, port, existing_ids=other_ids)
                 if not ok:
@@ -1260,7 +1313,13 @@ class ContinuityMonitor:
             except OSError as exc:
                 return False, tr(lang, "srv_err_bind_conflict", detail=f"{new_id} ({exc})"), ""
             self.remote_manager.add(srv)
-            self.conn_logger.record("SERVER_STARTED", srv.server_id, f"srv {srv.server_id} (auth={'ON' if use_auth else 'OFF'})")
+            self.conn_logger.record(
+                "SERVER_STARTED",
+                srv.server_id,
+                f"auth={'ON' if use_auth else 'OFF'}",
+                server_ip=srv.host,
+                server_port=srv.port,
+            )
 
         with self._lock:
             servers[idx] = {
@@ -1293,7 +1352,7 @@ class ContinuityMonitor:
         """Stop all running remote servers and persist disabled state."""
         stopped = self.remote_manager.stop_all()
         for srv in stopped:
-            self.conn_logger.record("SERVER_STOPPED", srv.server_id, f"srv {srv.server_id}")
+            self.conn_logger.record("SERVER_STOPPED", srv.server_id, "", server_ip=srv.host, server_port=srv.port)
         with self._lock:
             for s in self.config.get("remote_servers", []):
                 if isinstance(s, dict):
@@ -1308,9 +1367,11 @@ class ContinuityMonitor:
         port: int,
         use_auth: bool,
         raw_token: str = "",
+        name: str = "",
     ) -> tuple[bool, str, dict[str, Any] | None]:
         """Test GET /api/v1/status against the remote server and save encrypted credentials on success."""
         clean_host = host.strip()
+        clean_name = name.strip()
         token = raw_token.strip()
         if use_auth and not token:
             prev_cfg = self.config.get("remote_client", {})
@@ -1319,17 +1380,18 @@ class ContinuityMonitor:
         ok, err_key, detail, remote_snap = fetch_remote_status(clean_host, port, use_auth=use_auth, token=token)
         if not ok:
             if err_key == "cli_err_auth":
-                self.conn_logger.record("AUTH_FAILED_401", clean_host, f"port {port}")
+                self.conn_logger.record("AUTH_FAILED_401", clean_host, "HTTP 401", server_ip=clean_host, server_port=port)
             return False, tr(self.language, err_key, detail=detail, port=detail), None
 
         r_hostname = str((remote_snap or {}).get("remote_hostname", ""))
-        self.conn_logger.record("CLIENT_CONNECTED", clean_host, f"port {port}", hostname=r_hostname)
+        self.conn_logger.record("CLIENT_CONNECTED", clean_host, f"auth={'ON' if use_auth else 'OFF'}", hostname=r_hostname, server_ip=clean_host, server_port=port)
         enc_tok = encrypt_token(token, key_path=self._remote_key_path()) if use_auth else ""
         with self._lock:
             self.config["remote_client"] = {
                 "enabled": True,
                 "host": clean_host,
                 "port": int(port),
+                "name": clean_name,
                 "use_auth": bool(use_auth),
                 "token_enc": enc_tok,
             }
@@ -1337,11 +1399,24 @@ class ContinuityMonitor:
             updated = False
             for idx, item in enumerate(clients):
                 if item.get("host") == clean_host and int(item.get("port", 0)) == int(port):
-                    clients[idx] = {"host": clean_host, "port": int(port), "use_auth": bool(use_auth), "token_enc": enc_tok}
+                    eff_name = clean_name or str(item.get("name", "")).strip()
+                    clients[idx] = {
+                        "host": clean_host,
+                        "port": int(port),
+                        "name": eff_name,
+                        "use_auth": bool(use_auth),
+                        "token_enc": enc_tok,
+                    }
                     updated = True
                     break
             if not updated:
-                clients.append({"host": clean_host, "port": int(port), "use_auth": bool(use_auth), "token_enc": enc_tok})
+                clients.append({
+                    "host": clean_host,
+                    "port": int(port),
+                    "name": clean_name,
+                    "use_auth": bool(use_auth),
+                    "token_enc": enc_tok,
+                })
             self.config["remote_clients"] = clients
             self._persist()
             lang = self.language
@@ -1374,7 +1449,7 @@ class ContinuityMonitor:
             self._persist()
             lang = self.language
         if old_host:
-            self.conn_logger.record("CLIENT_DISCONNECTED", old_host, f"port {old_port}")
+            self.conn_logger.record("CLIENT_DISCONNECTED", old_host, "", server_ip=old_host, server_port=old_port)
         return tr(lang, "cli_disconnected")
 
     def list_remote_clients(self) -> list[tuple[str, int, bool, str]]:
@@ -1396,6 +1471,17 @@ class ContinuityMonitor:
             if h:
                 out.append((h, p, ua, tok))
         return out
+
+    def get_remote_client_name(self, host: str, port: int) -> str:
+        """Return optional user-assigned label for a configured remote server."""
+        with self._lock:
+            for item in self.config.get("remote_clients") or []:
+                if str(item.get("host", "")).strip() == host and int(item.get("port", 0)) == int(port):
+                    return str(item.get("name", "")).strip()
+            cli_cfg = self.config.get("remote_client", {})
+            if isinstance(cli_cfg, dict) and str(cli_cfg.get("host", "")).strip() == host and int(cli_cfg.get("port", 0)) == int(port):
+                return str(cli_cfg.get("name", "")).strip()
+        return ""
 
     def get_remote_client_credentials(self) -> tuple[bool, str, int, bool, str]:
         """Return (enabled, host, port, use_auth, decrypted_token) for the remote client."""

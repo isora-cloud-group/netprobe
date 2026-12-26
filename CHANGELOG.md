@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.5.0] - 2026-12-26
+
+### Added
+- **Non-Blocking Client / Server Mode (`[S]`, `[K]`, `[R]`):** Multi-instance interface-bound HTTP/JSON status servers (`RemoteServerManager`) with encrypted Bearer tokens at rest, immediate non-blocking TUI startup, background server boot (`starting` / `active` / `failed`), `LoadingModal` overlay for explicit network operations, and `StopServersConfirmModal` preserving server configs when switching back to Client Mode.
+- **Atomic Connection History (`connections_history.jsonl`) & Dual Views:** Persists atomic fields (`timestamp` ISO 8601 UTC, `event`, `server_ip`, `server_port`, `client_ip`, `client_mac`, `detail`) including exact `SERVER_START_FAILED` causes, plus dual presentation in `ConnectionsHistoryModal` (filtered per-server view hiding redundant `Server` and separating `Client IP` / `MAC` vs. global view with `IP (MAC)`).
+- **Unified `[T] Targets` Manager & Contextual Popovers:** Added `TargetsModal` + `TargetActionsModal` + `DeleteTargetConfirmModal` and `ViewActionsModal` in `ViewPickerModal`, replacing inline action bars and allowing editing and deletion of **all** targets (including `System DNS` with persistent `check_dns_resolution: false`).
+- **Draft `[B] Alarm` Configuration Modal & Mode Help:** Consolidated `Alarm Mode`, `Sound alert`, and `Visual alert` into `AlarmConfigModal` with local draft state, silent `Save` / `[Esc] Cancel` (no premature toasts), and an inline `ⓘ` button opening `AlarmModeHelpModal` (`EVENTS` vs `CONTINUITY`).
+- **Remote Labels, `REMOTE DOWN` Alerts & Client Alarm Precedence:** Added optional `Name (label)` in `ClientConnectModal`, auto-switching the active view to the first failing/down remote server, `REMOTE DOWN: <Name> (<IP>:<Port>)` header/banner replacement, and strict client-local precedence for `alarm_mode`, `audio_enabled`, and `visual_mode`.
+- **Live Clock & Immutable Probe Traceability:** Added 1-second live local clock `HH:MM:SS (UTC±HH:MM)` beside `Session:` in `#diag-bar` and `#compact-header`, plus immutable `source_ip` and `source_mac` fields in `logs/outages.csv`.
+
+### Changed
+- **3×4 Column-Major Footer & Aligned `ⓘ` Badges:** Refactored `#hotkeys-grid` to fill vertically in columns of max 3 rows (`3 · 3 · 3 · 2` at `>= 95` cols, `6 · 5` at `< 95` cols) with dynamic per-column `ⓘ` alignment, and updated labels (`Destinos`/`Targets`, `Alerta sonora`/`Sound alert`, `¿VPN activa?`/`VPN active?`, `Clientes conectados`/`Connected Clients`, `Servidores activos`/`Active Servers`, `SERVIDORES:` header prefix).
+- **Global `ModalNavMixin` & Standardized Confirmations:** Unified `↑`/`↓` traversal, `←`/`→` footer cycling, `Home`/`End` jumps outside `Input`, sequential `Enter`, safe initial focus, consistent confirmation button styles, and removed legacy `EditPickerModal` / `RemoveHostModal` / `.cols-4` / duplicate CSS rules.
+- **Full `i18n` (`ES`/`EN`) & Shortcut Audit:** Enforced 1:1 `ES`/`EN` key parity (`381` keys), grammatical consistency (`sonora o visual` / `sound or visual`), English-initial collision-free shortcuts, and exclusive copyright attribution to **Sandra Gabriela Puerto Torres** across all files.
+
+### Fixed
+- Eliminated Windows `cp1252`/`utf-8` subprocess reader decoding errors in interface discovery, `ServerManagerModal` `Enter` accidentally toggling server state instead of opening `Edit`, `GeneratedTokenModal` editable-field `c` keystroke leak, and redundant remote name/IP truncation in `#diag-bar` during `server_down`.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added

@@ -1,4 +1,4 @@
-"""Tests for v1.4.0 Paso A core fixes and Textual TUI / mouse support."""
+"""Tests for v1.5.0 core fixes, Client/Server mode, and Textual TUI / mouse support."""
 
 from __future__ import annotations
 
@@ -196,18 +196,44 @@ def test_textual_dashboard_mouse_and_compact_mode(tmp_path: Path) -> None:
             assert app.query_one("#iface-card-0")
             assert app.query_one("#events-card")
 
-            # Mouse click on bottom bar buttons
+            # Mouse click on [B] opens AlarmConfigModal (draft + Save/Cancel + mode help ⓘ); M/V still work as quick shortcuts
+            from netprobe.tui.modals import AlarmConfigModal, AlarmModeHelpModal
             await pilot.click("#hk-b")
             await pilot.pause()
+            assert isinstance(app.screen, AlarmConfigModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-alarm-cancel"
+            # Clicking ⓘ opens AlarmModeHelpModal explaining Events vs Continuity
+            await pilot.click("#btn-alarm-mode-info")
+            await pilot.pause()
+            assert isinstance(app.screen, AlarmModeHelpModal)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, AlarmConfigModal)
+            # Draft changes are NOT applied until Save is pressed (Cancel discards)
+            await pilot.click("#btn-alarm-mode")
+            await pilot.click("#chk-alarm-audio")
+            await pilot.pause()
+            assert mon.config["alarm_mode"] == "continuity"
+            assert mon.config["audio_enabled"] is True
+            await pilot.click("#btn-alarm-cancel")
+            await pilot.pause()
+            assert mon.config["alarm_mode"] == "continuity"
+            assert mon.config["audio_enabled"] is True
+            # Re-open, edit draft and click Save to commit all changes at once
+            await pilot.click("#hk-b")
+            await pilot.pause()
+            await pilot.click("#btn-alarm-mode")
+            await pilot.click("#chk-alarm-audio")
+            await pilot.click("#chk-alarm-visual")
+            await pilot.click("#btn-alarm-save")
+            await pilot.pause()
             assert mon.config["alarm_mode"] == "events"
-
-            await pilot.click("#hk-m")
-            await pilot.pause()
             assert mon.config["audio_enabled"] is False
-
-            await pilot.click("#hk-v")
-            await pilot.pause()
             assert mon.config["visual_mode"] is True
+
+            await pilot.press("m")
+            await pilot.pause()
+            assert mon.config["audio_enabled"] is True
 
             # Resize below 70 activates compact sidecar mode
             await pilot.resize_terminal(60, 22)
@@ -278,7 +304,9 @@ def test_textual_host_form_strict_space_vs_enter(tmp_path: Path) -> None:
         mon, _audio = _make_monitor(tmp_path)
         app = NetprobeApp(mon, auto_start_worker=False)
         async with app.run_test(size=(120, 36)) as pilot:
-            await pilot.click("#hk-a")
+            await pilot.click("#hk-t")
+            await pilot.pause()
+            await pilot.click("#btn-tgt-add")
             await pilot.pause()
             assert isinstance(app.screen, HostFormModal)
 
@@ -442,7 +470,9 @@ def test_textual_native_checkbox_and_selection_lists(tmp_path: Path) -> None:
             assert len(mon.contexts) == 2
 
             # 2. HostFormModal uses native Checkbox (#chk-mute) and ActiveInterfacesModal uses SelectionList (#si-list)
-            await pilot.click("#hk-a")
+            await pilot.click("#hk-t")
+            await pilot.pause()
+            await pilot.click("#btn-tgt-add")
             await pilot.pause()
             assert isinstance(app.screen, HostFormModal)
             chk = app.screen.query_one("#chk-mute", Checkbox)
@@ -502,10 +532,14 @@ def test_textual_braille_chart_and_edit_site_save(tmp_path: Path) -> None:
             assert any(0x2800 <= ord(ch) <= 0x28FF for ch in rendered)
             assert "Mínimo:" in rendered
 
-            # Edit existing service via [E] -> EditPickerModal -> HostFormModal -> Guardar
-            await pilot.click("#hk-e")
+            # Edit existing service via [T] -> TargetsModal -> TargetActionsModal -> HostFormModal -> Guardar
+            await pilot.click("#hk-t")
             await pilot.pause()
-            await pilot.click("#btn-pick")
+            app.screen.query_one("#targets-table").focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")
             await pilot.pause()
             assert isinstance(app.screen, HostFormModal)
             assert app.screen.query_one("#chk-mute", Checkbox).value is True
@@ -598,7 +632,7 @@ def test_textual_full_i18n_switching_and_ctrl_c_quit_toast(tmp_path: Path) -> No
         async with app.run_test(size=(120, 32)) as pilot:
             await pilot.pause()
             assert "CAÍDA DE RED" in str(app.query_one("#header-alert-text").render())
-            assert "Agregar Host" in str(app.query_one("#hk-a").render())
+            assert "Destinos" in str(app.query_one("#hk-t").render())
 
             # Ctrl+C triggers Spanish quit toast
             await pilot.press("ctrl+c")
@@ -611,7 +645,7 @@ def test_textual_full_i18n_switching_and_ctrl_c_quit_toast(tmp_path: Path) -> No
             await pilot.pause()
             assert mon.language == "en"
             assert "NETWORK OUTAGE" in str(app.query_one("#header-alert-text").render())
-            assert "Add Host" in str(app.query_one("#hk-a").render())
+            assert "Targets" in str(app.query_one("#hk-t").render())
 
             # Ctrl+C now triggers English quit toast
             await pilot.press("ctrl+c")
@@ -630,20 +664,18 @@ def test_textual_tooltips_help_modal_and_max_two_toasts(tmp_path: Path) -> None:
             await pilot.pause()
             # Native tooltips populated in Spanish and switch to English with [L]
             btn_b = app.query_one("#hk-b")
-            btn_a = app.query_one("#hk-a")
+            btn_t = app.query_one("#hk-t")
             btn_l = app.query_one("#hk-l")
-            assert "ⓘ" in str(btn_a.render())
-            assert "ⓘ" in str(app.query_one("#hk-e").render())
-            assert "ⓘ" in str(app.query_one("#hk-d").render())
+            assert "ⓘ" in str(btn_t.render())
             assert "ⓘ" in str(btn_b.render())
             assert "ⓘ" not in str(btn_l.render())
             assert "ⓘ" not in str(app.query_one("#hk-q").render())
             assert btn_b.tooltip and "Continuidad" in str(btn_b.tooltip)
-            assert btn_a.tooltip and "Servicio" in str(btn_a.tooltip)
+            assert btn_t.tooltip and "destinos" in str(btn_t.tooltip)
             await pilot.click("#hk-l")
             await pilot.pause()
             assert btn_b.tooltip and "Continuity" in str(btn_b.tooltip)
-            assert btn_a.tooltip and "Service" in str(btn_a.tooltip)
+            assert btn_t.tooltip and "targets" in str(btn_t.tooltip)
 
             # [?] / [F1] opens HelpModal in wide mode and Esc closes it
             await pilot.press("f1")
@@ -777,7 +809,7 @@ def test_textual_interfaces_modal_aligned_columns_and_two_row_buttons(tmp_path: 
 
 
 def test_textual_delete_internet_site_and_localized_title(tmp_path: Path) -> None:
-    from netprobe.tui.modals import RemoveHostModal
+    from netprobe.tui.modals import DeleteTargetConfirmModal, TargetActionsModal, TargetsModal
 
     async def _run() -> None:
         mon, _audio = _make_monitor(tmp_path, config_overrides={"language": "es"})
@@ -785,15 +817,23 @@ def test_textual_delete_internet_site_and_localized_title(tmp_path: Path) -> Non
         assert initial_refs == 3
         app = NetprobeApp(mon, auto_start_worker=False)
         async with app.run_test(size=(120, 34)) as pilot:
-            await pilot.click("#hk-d")
+            await pilot.click("#hk-t")
             await pilot.pause()
-            assert isinstance(app.screen, RemoveHostModal)
-            modal = app.screen
-            assert str(modal.query_one(".modal-title").content) == "Eliminar sitio"
-            assert modal.query_one("#rm-table").row_count == initial_refs
+            assert isinstance(app.screen, TargetsModal)
+            assert str(app.screen.query_one("#tgt-mgr-title").content) == "Destinos"
+            tbl = app.screen.query_one("#targets-table")
+            assert tbl.row_count == initial_refs
 
-            # Delete first Internet reference (Quad9)
-            await pilot.click("#btn-del")
+            # Delete first Internet reference (Quad9) via TargetActionsModal -> DeleteTargetConfirmModal
+            tbl.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, TargetActionsModal)
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, DeleteTargetConfirmModal)
+            await pilot.click("#btn-yes")
             await pilot.pause()
             assert len(mon.config["internet_references"]) == initial_refs - 1
             assert any("Eliminado" in n.message for n in app._notifications)
@@ -957,7 +997,7 @@ def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> 
             assert app._view_remote is True
 
             buf = io.StringIO()
-            Console(file=buf, width=124, force_terminal=False).print(app._build_diag_bar())
+            Console(file=buf, width=160, force_terminal=False).print(app._build_diag_bar())
             assert f"REMOTO · 127.0.0.1:{srv_port}" in buf.getvalue()
 
             # [R] opens ViewPickerModal to choose between Local and Remote servers
@@ -978,6 +1018,8 @@ def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> 
             await pilot.pause()
             assert isinstance(app.screen, ViewPickerModal)
             await pilot.press("end")
+            await pilot.pause()
+            await pilot.press("enter")
             await pilot.pause()
             await pilot.press("enter")
             await pilot.pause()
@@ -1025,8 +1067,8 @@ def test_textual_mode_label_dynamic_k_and_connections_history_clear(tmp_path: Pa
             assert isinstance(app.screen, RunModeModal)
             await pilot.click("#btn-mode-server")
             await pilot.pause()
-            assert "Servidores activos" in str(app.query_one("#hk-r").render())
-            assert "Conectados" in str(app.query_one("#hk-k").render())
+            assert "Servidores" in str(app.query_one("#hk-r").render())
+            assert "Clientes conectados" in str(app.query_one("#hk-k").render())
 
             await pilot.press("r")
             await pilot.pause()
@@ -1082,10 +1124,10 @@ def test_textual_mode_label_dynamic_k_and_connections_history_clear(tmp_path: Pa
             assert ok and gen_tok
             app._update_labels_for_lang("es")
             await pilot.pause()
-            assert "Conectados" in str(app.query_one("#hk-k").render())
+            assert "Clientes conectados" in str(app.query_one("#hk-k").render())
             assert app.query_one("#hk-r").disabled is False
             assert app.query_one("#hk-r").display is True
-            assert "Servidores activos" in str(app.query_one("#hk-r").render())
+            assert "Servidores" in str(app.query_one("#hk-r").render())
 
             # Trigger 401 and valid 200 client hits
             fetch_remote_status("127.0.0.1", free_port, use_auth=True, token="bad")
@@ -1193,8 +1235,8 @@ def test_multi_server_instances_migration_and_conflicts(tmp_path: Path) -> None:
         clients = mon.remote_manager.get_all_connected_clients()
         assert {c["server"] for c in clients} == {f"127.0.0.1:{p1}", f"127.0.0.1:{p2}"}
         entries = mon.conn_logger.read_entries(limit=50)
-        assert any(f"127.0.0.1:{p1}" in e.get("detail", "") for e in entries)
-        assert any(f"127.0.0.1:{p2}" in e.get("detail", "") for e in entries)
+        assert any(e.get("server_addr") == f"127.0.0.1:{p1}" for e in entries)
+        assert any(e.get("server_addr") == f"127.0.0.1:{p2}" for e in entries)
 
         mon.stop_remote_server_by_id(f"127.0.0.1:{p1}")
         assert [s.server_id for s in mon.remote_manager.running_servers()] == [f"127.0.0.1:{p2}"]
@@ -1212,7 +1254,7 @@ def test_outage_source_ip_mac_traceability_and_server_edit_columns(tmp_path: Pat
     import socket
     from netprobe.core.remote import fetch_remote_status
     from netprobe.models import CSV_HEADERS, NetworkInterface
-    from netprobe.tui.modals import HistoryModal, ServerConfigModal, ServerManagerModal
+    from netprobe.tui.modals import HistoryModal, ServerActionsModal, ServerConfigModal, ServerManagerModal
 
     # 1. CSV records source_ip and source_mac (and migrates 10-col -> 12-col cleanly)
     iface = NetworkInterface(name="Ethernet 2", ipv4="192.168.10.50", mac="AA:BB:CC:DD:EE:FF")
@@ -1258,19 +1300,36 @@ def test_outage_source_ip_mac_traceability_and_server_edit_columns(tmp_path: Pat
             await pilot.press("r")
             await pilot.pause()
             assert isinstance(app.screen, ServerManagerModal)
-            mgr_cols = [str(c.label) for c in app.screen.query_one("#srv-mgr-table").columns.values()]
+            mgr_cols = [str(c.label).strip() for c in app.screen.query_one("#srv-mgr-table").columns.values()]
             assert len(mgr_cols) == 6
-            assert [c.strip() for c in mgr_cols[:5]] == ["Interfaz", "IP", "MAC", "Puerto", "Auth"]
+            assert mgr_cols[:5] == ["Interfaz", "IP", "MAC", "Puerto", "Auth"]
 
-            # Pressing Enter on the table row opens Edit (ServerConfigModal) instead of toggling/stopping
+            # Pressing Enter on the table row opens compact ServerActionsModal with focus on Editar (#act-srv-edit)
             app.screen.query_one("#srv-mgr-table").focus()
             await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerActionsModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "act-srv-edit"
+
+            # ↑/↓ navigates the 3 options cleanly
+            await pilot.press("down")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "act-srv-toggle"
+            await pilot.press("up")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "act-srv-edit"
+
+            # Pressing Enter on Editar opens ServerConfigModal without stopping the server
             await pilot.press("enter")
             await pilot.pause()
             assert isinstance(app.screen, ServerConfigModal)
             assert app.screen.query_one("#inp-srv-port").value == str(p2)
             assert "conservar" in app.screen.query_one("#inp-srv-token").placeholder
             assert len(mon.remote_manager.running_servers()) == 1
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, ServerManagerModal)
             await pilot.press("escape")
             await pilot.pause()
 
@@ -1324,8 +1383,18 @@ def test_connected_clients_drilldown_and_filtered_clear(tmp_path: Path) -> None:
             assert isinstance(app.screen, ConnectionsHistoryModal)
             assert app.screen.server_filter == selected_srv
             assert selected_srv in str(app.screen.query_one("#conn-hist-title").content)
+            # Verify atomic JSONL fields on disk (server_ip, server_port, server_addr, client_ip, client_mac)
+            import json
+            raw_lines = [json.loads(ln) for ln in mon.conn_logger.path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            cli_ev = next(r for r in raw_lines if r["event"] == "CLIENT_CONNECTED")
+            assert cli_ev["server_ip"] == "127.0.0.1"
+            assert cli_ev["server_port"] in (str(p1), str(p2))
+            assert cli_ev["client_ip"] == "127.0.0.1"
+            assert "(" not in cli_ev["client_ip"]
+
+            # Filtered view hides Servidor and separates IP Cliente + MAC
             hist_cols = [str(c.label).strip() for c in app.screen.query_one("#conn-hist-table").columns.values()]
-            assert "Servidor" in hist_cols and "Cliente / Origen" in hist_cols
+            assert hist_cols == ["Fecha", "Hora", "Rol / Evento", "IP Cliente", "MAC", "Detalle"]
 
             # [C] Clear in filtered view removes only selected_srv records, preserving other_srv
             await pilot.press("c")
@@ -1336,6 +1405,17 @@ def test_connected_clients_drilldown_and_filtered_clear(tmp_path: Path) -> None:
             assert isinstance(app.screen, ConnectionsHistoryModal)
             assert mon.conn_logger.count_entries(server_filter=selected_srv) == 0
             assert mon.conn_logger.count_entries(server_filter=other_srv) >= 2
+
+            # Return to ConnectedClientsModal and open Full History ([J]) -> condensed Servidor + Cliente / Origen
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectedClientsModal)
+            await pilot.click("#btn-conn-hist")
+            await pilot.pause()
+            assert isinstance(app.screen, ConnectionsHistoryModal)
+            assert app.screen.server_filter is None
+            total_cols = [str(c.label).strip() for c in app.screen.query_one("#conn-hist-table").columns.values()]
+            assert total_cols == ["Fecha", "Hora", "Rol / Evento", "Servidor", "Cliente / Origen", "Detalle"]
 
     try:
         asyncio.run(_run())
@@ -1452,8 +1532,273 @@ def test_run_mode_switch_preserves_servers_with_safe_confirm(tmp_path: Path) -> 
             await pilot.pause()
             assert isinstance(app.screen, ServerManagerModal)
             assert app.screen.query_one("#srv-mgr-table").row_count == 2
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # Verify footer ⓘ icons are vertically aligned per column in vertical-fill 4-col layout (3·3·3·2)
+            col0_offsets = [str(app.query_one(f"#hk-{a}").label).index("ⓘ") for a in ("t", "b", "i")]
+            col1_offsets = [str(app.query_one(f"#hk-{a}").label).index("ⓘ") for a in ("p", "s")]
+            col2_offsets = [str(app.query_one(f"#hk-{a}").label).index("ⓘ") for a in ("k", "r")]
+            assert len(set(col0_offsets)) == 1
+            assert len(set(col1_offsets)) == 1
+            assert len(set(col2_offsets)) == 1
+            assert "¿VPN activa?" in str(app.query_one("#hk-p").label)
 
     try:
         asyncio.run(_run())
     finally:
         mon.remote_manager.stop_all()
+
+
+def test_nonblocking_server_boot_live_counters_and_failed_log(tmp_path: Path) -> None:
+    import socket
+    import time
+    from netprobe.core.remote import encrypt_token
+    from netprobe.tui.modals import ServerManagerModal
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s_free:
+        s_free.bind(("127.0.0.1", 0))
+        p_free = int(s_free.getsockname()[1])
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s_busy:
+        s_busy.bind(("127.0.0.1", 0))
+        s_busy.listen(1)
+        p_busy = int(s_busy.getsockname()[1])
+
+        key_path = tmp_path / ".netprobe.key"
+        tok_enc = encrypt_token("tok-1234", key_path=key_path)
+        t0 = time.monotonic()
+        mon, _ = _make_monitor(
+            tmp_path,
+            config_overrides={
+                "language": "es",
+                "execution_mode": "server",
+                "remote_servers": [
+                    {"id": f"127.0.0.1:{p_free}", "name": "Loopback OK", "host": "127.0.0.1", "port": p_free, "use_auth": True, "token_enc": tok_enc, "enabled": True},
+                    {"id": f"127.0.0.1:{p_busy}", "name": "Loopback Busy", "host": "127.0.0.1", "port": p_busy, "use_auth": True, "token_enc": tok_enc, "enabled": True},
+                ],
+            },
+        )
+        boot_elapsed = time.monotonic() - t0
+        assert boot_elapsed < 0.5  # Instant non-blocking init
+
+        # Wait for background startup threads to settle (<= 2.5s)
+        for _ in range(50):
+            active, starting, failed = mon.get_server_status_counts()
+            if starting == 0 and active == 1 and failed == 1:
+                break
+            time.sleep(0.05)
+
+        assert mon.get_server_status_counts() == (1, 0, 1)
+        entries = mon.conn_logger.read_entries(limit=20)
+        fail_ev = next((e for e in entries if e["event"] == "SERVER_START_FAILED"), None)
+        assert fail_ev is not None
+        assert fail_ev["server_ip"] == "127.0.0.1"
+        assert fail_ev["server_port"] == str(p_busy)
+        assert fail_ev["detail"]
+
+        async def _run() -> None:
+            app = NetprobeApp(mon, auto_start_worker=False)
+            async with app.run_test(size=(130, 34)) as pilot:
+                await pilot.pause()
+                assert "Servidores activos" in str(app.query_one("#hk-r").render())
+                assert "(" not in str(app.query_one("#hk-r").render())
+                assert "Clientes conectados" in str(app.query_one("#hk-k").render())
+                # Verify live system clock + TZ format and SERVIDORES header badge
+                import io, re
+                from rich.console import Console
+                buf_hdr = io.StringIO()
+                Console(file=buf_hdr, width=124, force_terminal=False).print(app._build_diag_bar())
+                assert "SERVIDORES: 1 ACTIVO, 1 FALLIDO" in buf_hdr.getvalue()
+                assert re.search(r"\d{2}:\d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}\)", buf_hdr.getvalue())
+                assert re.search(r"\d{2}:\d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}\)", app._build_compact_header().plain)
+                await pilot.press("r")
+                await pilot.pause()
+                assert isinstance(app.screen, ServerManagerModal)
+                assert "(1 activo, 1 fallido)" in str(app.screen.query_one("#srv-mgr-title").content)
+                tbl = app.screen.query_one("#srv-mgr-table")
+                statuses = [str(tbl.get_row_at(r)[5]) for r in range(tbl.row_count)]
+                assert "[ACTIVO]" in statuses and "[FALLIDO]" in statuses
+
+        try:
+            asyncio.run(_run())
+        finally:
+            mon.remote_manager.stop_all()
+
+
+def test_client_auto_switch_and_local_alarm_precedence(tmp_path: Path) -> None:
+    from netprobe.tui.textual_app import RemoteSnapshotUpdated
+
+    # Client has sound alert ON, visual alert ON, events mode; remote server snap has them OFF/muted
+    mon, audio = _make_monitor(
+        tmp_path / "cli_alert",
+        config_overrides={
+            "language": "es",
+            "execution_mode": "client",
+            "audio_enabled": True,
+            "visual_mode": True,
+            "alarm_mode": "events",
+        },
+    )
+    k1 = ("10.0.0.10", 8787)
+    k2 = ("10.0.0.20", 8788)
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            # 1) Remote k2 reports critical outage while remote's own audio/visual are False ->
+            # client auto-switches to k2, fires local sound alert, and shows local red banner
+            down_snap = dict(mon.get_snapshot())
+            down_snap["internet_status"] = "DOWN"
+            down_snap["audio_enabled"] = False
+            down_snap["visual_mode"] = False
+            down_snap["flash"] = None
+            ok_snap = dict(mon.get_snapshot())
+            ok_snap["internet_status"] = "UP"
+
+            app.post_message(RemoteSnapshotUpdated({k1: (True, ok_snap), k2: (True, down_snap)}))
+            await pilot.pause()
+            assert app._active_remote_key == k2
+            assert ("INTERNET_DOWN", False) in audio.events
+            assert app.query_one("#shell-header").has_class("alert-down")
+
+            # 2) Client muted locally -> even if remote has audio_enabled=True and goes server_down, no sound
+            audio.events.clear()
+            mon.toggle_audio()  # now False
+            app._snap = mon.get_snapshot()
+            app._active_remote_key = None
+            app.post_message(RemoteSnapshotUpdated({k1: (False, None)}))
+            await pilot.pause()
+            assert app._active_remote_key == k1
+            assert audio.events == []
+            assert "SERVIDOR CAÍDO — 10.0.0.10:8787 no responde" in str(app.query_one("#header-alert-text").content)
+
+    asyncio.run(_run())
+
+
+def test_targets_modal_actions_edit_and_delete(tmp_path: Path) -> None:
+    from netprobe.tui.modals import DeleteTargetConfirmModal, TargetActionsModal, TargetsModal
+
+    mon, _ = _make_monitor(
+        tmp_path / "targets_flow",
+        config_overrides={
+            "language": "es",
+            "check_dns_resolution": True,
+            "custom_sites": [
+                {
+                    "name": "API Local",
+                    "host": "10.1.1.5",
+                    "port": 8080,
+                    "method": "tcp",
+                    "mute_when_internet_down": False,
+                    "interfaces": [],
+                }
+            ],
+        },
+    )
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            await pilot.click("#hk-t")
+            await pilot.pause()
+            assert isinstance(app.screen, TargetsModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-tgt-back"
+            tbl = app.screen.query_one("#targets-table")
+            assert tbl.row_count == 1 + len(mon.config["internet_references"]) + 1
+
+            # Move to table row 0 ("API Local"), press Enter -> TargetActionsModal opens with safe focus on Edit
+            tbl.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, TargetActionsModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "act-tgt-edit"
+
+            # Esc closes TargetActionsModal and returns to TargetsModal at same row
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, TargetsModal)
+            assert app.screen.query_one("#targets-table").cursor_row == 0
+
+            # Re-open TargetActionsModal -> down -> Delete -> DeleteTargetConfirmModal (safe focus on Cancel) -> Yes
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, DeleteTargetConfirmModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-cancel"
+            await pilot.click("#btn-yes")
+            await pilot.pause()
+            assert isinstance(app.screen, TargetsModal)
+            assert len(mon.config["custom_sites"]) == 0
+
+            # Also allow deleting System DNS from TargetsModal (and keep it deleted)
+            tbl = app.screen.query_one("#targets-table")
+            last_row = tbl.row_count - 1
+            tbl.move_cursor(row=last_row)
+            tbl.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, TargetActionsModal)
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, DeleteTargetConfirmModal)
+            await pilot.click("#btn-yes")
+            await pilot.pause()
+            assert mon.config["check_dns_resolution"] is False
+            assert app.screen.query_one("#targets-table").row_count == len(mon.config["internet_references"])
+
+    asyncio.run(_run())
+
+
+def test_remote_client_label_and_down_header(tmp_path: Path) -> None:
+    import io, socket
+    from rich.console import Console
+    from netprobe.tui.modals import ClientConnectModal
+    from netprobe.tui.textual_app import RemoteSnapshotUpdated
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp_s:
+        tmp_s.bind(("127.0.0.1", 0))
+        free_port = int(tmp_s.getsockname()[1])
+
+    srv_mon, _ = _make_monitor(tmp_path / "srv_lbl", config_overrides={"language": "es"})
+    srv_mon.run_cycle()
+    ok, _msg, _tok = srv_mon.start_remote_server("127.0.0.1", free_port, False, "")
+    assert ok and srv_mon.remote_server is not None
+    srv_port = srv_mon.remote_server.port
+
+    cli_mon, _ = _make_monitor(tmp_path / "cli_lbl", config_overrides={"language": "es", "execution_mode": "client"})
+
+    async def _run() -> None:
+        app = NetprobeApp(cli_mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.click("#hk-k")
+            await pilot.pause()
+            assert isinstance(app.screen, ClientConnectModal)
+            await pilot.click("#inp-cli-host")
+            app.screen.query_one("#inp-cli-host").value = "127.0.0.1"
+            app.screen.query_one("#inp-cli-port").value = str(srv_port)
+            app.screen.query_one("#inp-cli-name").value = "Oficina"
+            await pilot.click("#chk-cli-auth")
+            await pilot.click("#btn-cli-conn")
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if not isinstance(app.screen, ClientConnectModal):
+                    break
+            assert cli_mon.get_remote_client_name("127.0.0.1", srv_port) == "Oficina"
+
+            # Remote goes down -> main header shows CAÍDA EN REMOTO: Oficina (127.0.0.1:port)
+            app.post_message(RemoteSnapshotUpdated({("127.0.0.1", srv_port): (False, None)}))
+            await pilot.pause()
+            buf = io.StringIO()
+            Console(file=buf, width=160, force_terminal=False).print(app._build_diag_bar())
+            assert f"CAÍDA EN REMOTO: Oficina (127.0.0.1:{srv_port})" in buf.getvalue()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        srv_mon.stop_remote_server()

@@ -1009,13 +1009,13 @@ def render_shell(
         footer_line.append(" · ", style=THEME_MUTED)
         footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
     elif width >= 50:
-        footer_line.append("© 2026 Netprobe · ICG", style=THEME_MUTED)
+        footer_line.append("© 2026 Sandra Puerto", style=THEME_MUTED)
         footer_line.append("  |  ", style=THEME_BORDER)
         footer_line.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
         footer_line.append(" · ", style=THEME_MUTED)
         footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
     else:
-        footer_line.append("© 2026 Netprobe · ICG", style=THEME_MUTED)
+        footer_line.append("© 2026 Sandra Puerto", style=THEME_MUTED)
 
     if flash_alert in ("DOWN", "RECOVERY"):
         is_down = flash_alert == "DOWN"

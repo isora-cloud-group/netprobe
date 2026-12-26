@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Audio/Visual Alerts & SecOps Audit (`v1.4.0`)
+### Modular Network Continuity Multimeter with Client/Server Mode, Audio/Visual Alerts & SecOps Audit (`v1.5.0`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -38,7 +38,9 @@ flowchart LR
 - **Strict layer decoupling:** `cli -> tui -> core -> models`. Zero `rich` imports exist outside `netprobe/tui/`.
 - **False-alarm protection:** configurable debounce (`3` consecutive failures to go `DOWN`, `2` consecutive successes to recover) across multi-provider reference redundancy (`9.9.9.9`, `8.8.8.8`, `1.1.1.1`).
 - **Simultaneous multi-interface probing:** native IPv4 adapter discovery and socket binding (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux) with per-adapter RFC 1035 DNS queries.
-- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring a 3-breakpoint responsive layout (`>= 110`, `70–109`, `< 70` cols), scalable 2-line executive header, continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts (capped at 2), `ⓘ` contextual tooltips, `Home`/`End` navigation, mouse clicks, wheel scrolling, and column-header sorting in `[H]` while keeping 100% of keyboard shortcuts.
+- **Client / Server Remote Monitoring Mode (`[S]`, `[K]`, `[R]`):** Run one or multiple simultaneous interface-bound HTTP/JSON status servers (encrypted Bearer tokens at rest, non-blocking async startup with live `starting` / `active` / `failed` badges, connected clients drilldown, and atomic JSONL `connections_history.jsonl` with dual filtered/global views). In Client mode, assign optional labels (`Office`, `Home`) to remote servers, auto-switch to any failing/down remote (`REMOTE DOWN`), and enforce client-local alarm settings over remote state.
+- **Unified Targets & Draft Alarm Configuration (`[T]`, `[B]`):** Manage all monitored targets (`Service`, `Internet`, and `System DNS`) from a single `Targets` table with contextual `Edit` / `Delete` popovers, and configure `Alarm Mode` (`EVENTS` / `CONTINUITY`), `Sound alert`, and `Visual alert` as a silent draft in `[B] Alarm` with contextual `ⓘ` mode help.
+- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring a 3-breakpoint responsive layout (`>= 110`, `70–109`, `< 70` cols), scalable 2-line executive header with live `HH:MM:SS (UTC±HH:MM)` clock, continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts (capped at 2), `4×3` column-major footer with vertically aligned `ⓘ` tooltips, `ModalNavMixin` (`↑`/`↓`, `←`/`→`, `Home`/`End`, safe focus), and column-header sorting in `[H]`.
 - **Isolated `.venv` Launchers:** `run.ps1`, `run.bat`, and `run.sh` automatically create `.venv/`, install `requirements.txt` when needed, and forward CLI flags without modifying global Python packages.
 - **Core Reliability & Security Fixes:** Unlocked VPN OS-default probing outside `self._lock`, `_config_generation` stale-probe discard, real `timeout_s` + literal-IPv4 fast path in bound `check_tcp`, atomic `.tmp` + `os.replace` writes, and `AudioEngine.clear_active()`.
 
@@ -48,14 +50,15 @@ flowchart LR
 
 | Key / Flag | Action |
 | :---: | :--- |
-| `A` | Open unified **Add Host** form (`Host/IP`, `Port`, `Alias`, `TCP/ICMP`, `Type: Service/Internet`, `Mute`, `Interfaces`). `[Space]` toggles/opens submenus, `[Enter]` always saves. |
-| `E` | **Edit Host** — unified picker for all `Service`, `Internet`, and `DNS` targets. |
-| `D` | **Delete Site** — remove a monitored `Service` or `Internet` target from monitoring and `config.json` (preserving at least one `Internet` reference). |
+| `T` | Open unified **Targets** manager (`Service`, `Internet`, and `System DNS`) with `Add target` and contextual `Edit` / `Delete` popover. |
+| `B` | Open **Alarm Configuration** draft modal (`Alarm Mode: EVENTS/CONTINUITY` with `ⓘ` help, `Sound alert`, `Visual alert`; `Save` / `Cancel` without noisy toasts). |
 | `I` | Open vertical `SelectionList` **Interface Selector** (`↑/↓`, `Home`/`End`, `Space`, `A`, `W`, `0/D`, `N`/`Tab` per-NIC alarm). Allows combining `Default(OS)` with physical NICs. |
-| `P` | Toggle **VPN Mode** (`Direct` vs `VPN` thresholds) with non-destructive OS-default confirmation when physical NICs are active. |
+| `P` | Toggle **VPN active?** (`Direct` vs `VPN` thresholds) with non-destructive OS-default confirmation when physical NICs are active. |
+| `S` | Open **Run Mode** selector (**Client Mode** / **Server Mode**), preserving saved server configs with safe confirmation when stopping active servers. |
+| `K` | In Client Mode: **Connect** to a remote server (with optional label, port, and Bearer token). In Server Mode: view **Connected Clients** & **Connection History**. |
+| `R` | In Client Mode: **Switch View** between Local and configured remote servers. In Server Mode: manage **Active Servers** (multi-instance HTTP/JSON). |
 | `H` | Open live-updating **Event History** (renders latest 500 rows with real total count in title, local-timezone timestamps, `↑/↓`/`PgUp`/`PgDn`/`Home`/`End`, `[O]` Open in editor, `[C]` Archive & clear). |
-| `B` | Toggle alarm mode between **Continuity** and **Events**. |
-| `M` / `V` | Mute audio (`M`) or toggle solid header **Visual Alert** (`V`). |
+| `M` / `V` | Quick global shortcuts to mute/unmute **Sound alert** (`M`) or toggle solid header **Visual alert** (`V`). |
 | `L` / `C` / `X` / `Q` | Switch language (`EN`/`ES`), view credits (`C`), reset `config.json` (`X`), or exit cleanly (`Q`). |
 | `?` / `F1` | Open the **Quick Help** modal (`F1` at any width, `?` on `>= 70` cols), or **Quick Menu** in compact sidecar mode (`< 70` cols). |
 

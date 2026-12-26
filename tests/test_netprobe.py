@@ -436,14 +436,14 @@ def test_modify_site_and_separate_host_port_form(tmp_path: Path) -> None:
     c_100 = Console(width=100, height=30, force_terminal=False)
     with c_100.capture() as cap_pick:
         c_100.print(np.build_view(mon.get_snapshot(), ui, console_size=(100, 30)))
-    assert "Select Site to Modify" in cap_pick.get()
+    assert "Select Target to Modify" in cap_pick.get()
 
     assert np.handle_keypress("\r", mon, ui) is False
     assert ui.mode == "edit_site"
     with c_100.capture() as cap_edit:
         c_100.print(np.build_view(mon.get_snapshot(), ui, console_size=(100, 30)))
     edit_out = cap_edit.get()
-    assert "Modify Custom Site" in edit_out
+    assert "Modify Target" in edit_out
     assert "Port:" in edit_out
     assert "8443" in edit_out
 
@@ -981,7 +981,7 @@ def test_interactive_interface_selection_hotkey_and_cli(tmp_path: Path) -> None:
     with c_110.capture() as cap_add:
         c_110.print(np.build_view(mon.get_snapshot(), ui))
     out_add = cap_add.get()
-    assert "Add Custom Site" in out_add
+    assert "Add Target" in out_add
     assert "NETWORK DIAGNOSTICS" not in out_add
     assert np.handle_keypress("\x1b", mon, ui) is False
     assert ui.mode == "normal"

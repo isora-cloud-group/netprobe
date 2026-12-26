@@ -58,17 +58,34 @@ class ConnectionLogger:
     def record(
         self,
         event: str,
-        host: str,
+        host: str = "",
         detail: str = "",
         hostname: str = "",
         mac: str = "",
+        *,
+        server_ip: str = "",
+        server_port: int | str = "",
+        client_ip: str = "",
+        client_mac: str = "",
     ) -> None:
+        eff_srv_ip = server_ip.strip()
+        eff_srv_port = str(server_port).strip() if server_port not in ("", None, 0) else ""
+        eff_srv_addr = f"{eff_srv_ip}:{eff_srv_port}" if (eff_srv_ip and eff_srv_port) else (eff_srv_ip or "")
+        eff_cli_ip = client_ip.strip()
+        eff_cli_mac = (client_mac or mac or "").strip()
+        if eff_cli_mac == "—":
+            eff_cli_mac = ""
         entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "event": event,
-            "host": host or "—",
+            "server_ip": eff_srv_ip,
+            "server_port": eff_srv_port,
+            "server_addr": eff_srv_addr,
+            "client_ip": eff_cli_ip,
+            "client_mac": eff_cli_mac,
+            "host": eff_cli_ip or host or eff_srv_addr or "—",
             "hostname": hostname,
-            "mac": mac,
+            "mac": eff_cli_mac,
             "detail": detail,
         }
         line = json.dumps(entry, ensure_ascii=False) + "\n"
@@ -83,6 +100,13 @@ class ConnectionLogger:
     @staticmethod
     def _matches_server(raw: dict[str, Any], server_filter: str) -> bool:
         if not server_filter:
+            return True
+        srv_addr = str(raw.get("server_addr", "")).strip()
+        if srv_addr == server_filter:
+            return True
+        sip = str(raw.get("server_ip", "")).strip()
+        sport = str(raw.get("server_port", "")).strip()
+        if sip and sport and f"{sip}:{sport}" == server_filter:
             return True
         if str(raw.get("host", "")).strip() == server_filter:
             return True
@@ -131,6 +155,11 @@ class ConnectionLogger:
                                 tail.append({
                                     "timestamp": str(raw.get("timestamp", "")),
                                     "event": str(raw.get("event", "")),
+                                    "server_ip": str(raw.get("server_ip", "")),
+                                    "server_port": str(raw.get("server_port", "")),
+                                    "server_addr": str(raw.get("server_addr", "")),
+                                    "client_ip": str(raw.get("client_ip", "")),
+                                    "client_mac": str(raw.get("client_mac", "")),
                                     "host": str(raw.get("host", "—")),
                                     "hostname": str(raw.get("hostname", "")),
                                     "mac": str(raw.get("mac", "")),
@@ -536,8 +565,12 @@ class RemoteStatusServer:
                 self.conn_logger.record(
                     "AUTH_FAILED_401",
                     client_ip,
-                    f"srv {self.server_id}",
+                    f"auth={'ON' if self.use_auth else 'OFF'}",
                     mac="" if mac == "—" else mac,
+                    server_ip=self.host,
+                    server_port=self.port,
+                    client_ip=client_ip,
+                    client_mac="" if mac == "—" else mac,
                 )
             return
         is_new = False
@@ -558,8 +591,12 @@ class RemoteStatusServer:
             self.conn_logger.record(
                 "CLIENT_CONNECTED",
                 client_ip,
-                f"srv {self.server_id}",
+                f"auth={'ON' if self.use_auth else 'OFF'}",
                 mac="" if mac == "—" else mac,
+                server_ip=self.host,
+                server_port=self.port,
+                client_ip=client_ip,
+                client_mac="" if mac == "—" else mac,
             )
 
     def start(self) -> None:
@@ -644,10 +681,36 @@ class RemoteServerManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._servers: dict[str, RemoteStatusServer] = {}
+        self._states: dict[str, str] = {}
+        self._errors: dict[str, str] = {}
+
+    def set_state(self, server_id: str, state: str, error: str = "") -> None:
+        with self._lock:
+            self._states[server_id] = state
+            if error:
+                self._errors[server_id] = error
+            elif state != "failed":
+                self._errors.pop(server_id, None)
+
+    def get_state(self, server_id: str) -> tuple[str, str]:
+        with self._lock:
+            srv = self._servers.get(server_id)
+            if srv is not None and srv.running:
+                return "running", ""
+            st = self._states.get(server_id, "stopped")
+            err = self._errors.get(server_id, "")
+            return st, err
+
+    def clear_state(self, server_id: str) -> None:
+        with self._lock:
+            self._states.pop(server_id, None)
+            self._errors.pop(server_id, None)
 
     def add(self, srv: RemoteStatusServer) -> None:
         with self._lock:
             self._servers[srv.server_id] = srv
+            self._states[srv.server_id] = "running"
+            self._errors.pop(srv.server_id, None)
 
     def get(self, server_id: str) -> RemoteStatusServer | None:
         with self._lock:
@@ -665,16 +728,42 @@ class RemoteServerManager:
         with self._lock:
             return any(s.running for s in self._servers.values())
 
+    def has_starting(self) -> bool:
+        with self._lock:
+            return any(st == "starting" for st in self._states.values())
+
+    def status_counts(self) -> tuple[int, int, int]:
+        """Return (active_count, starting_count, failed_count)."""
+        with self._lock:
+            active = sum(1 for s in self._servers.values() if s.running)
+            starting = sum(
+                1
+                for sid, st in self._states.items()
+                if st == "starting" and not (sid in self._servers and self._servers[sid].running)
+            )
+            failed = sum(
+                1
+                for sid, st in self._states.items()
+                if st == "failed" and not (sid in self._servers and self._servers[sid].running)
+            )
+            return active, starting, failed
+
     def stop(self, server_id: str) -> RemoteStatusServer | None:
         srv = self.remove(server_id)
         if srv is not None:
             srv.stop()
+        with self._lock:
+            self._states[server_id] = "stopped"
+            self._errors.pop(server_id, None)
         return srv
 
     def stop_all(self) -> list[RemoteStatusServer]:
         with self._lock:
             srvs = list(self._servers.values())
             self._servers.clear()
+            for sid in list(self._states.keys()):
+                self._states[sid] = "stopped"
+            self._errors.clear()
         for srv in srvs:
             srv.stop()
         return srvs

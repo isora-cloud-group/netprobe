@@ -267,8 +267,8 @@ class StopServersConfirmModal(ModalNavMixin[bool]):
             yield Static(tr(self.lang, "stop_servers_confirm_title"), classes="modal-title")
             yield Static(tr(self.lang, "stop_servers_confirm_body", count=self.count), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(tr(self.lang, "btn_yes"), id="btn-yes", classes="modal-btn btn-danger")
-                yield Button(tr(self.lang, "btn_no"), id="btn-no", classes="modal-btn btn-primary")
+                yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_yes")), id="btn-yes", classes="modal-btn btn-danger")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_no")), id="btn-no", classes="modal-btn")
 
     def on_mount(self) -> None:
         self.query_one("#btn-no", Button).focus()
@@ -326,6 +326,152 @@ class LoadingModal(ModalNavMixin[bool]):
             if callable(self._on_cancel):
                 self._on_cancel()
             self.dismiss(False)
+
+
+class AlarmModeHelpModal(ModalNavMixin[None]):
+    """Compact help dialog explaining Events vs. Continuity alarm modes."""
+
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self.lang = lang
+
+    def compose(self) -> ComposeResult:
+        ev_lbl = tr(self.lang, "mode_events")
+        cont_lbl = tr(self.lang, "mode_continuity")
+        ev_text = Text()
+        ev_text.append(f"{ev_lbl}: ", style=f"bold {THEME_ACCENT}")
+        ev_text.append(tr(self.lang, "alarm_mode_help_events"), style=THEME_TEXT)
+        cont_text = Text()
+        cont_text.append(f"{cont_lbl}: ", style=f"bold {THEME_ACCENT}")
+        cont_text.append(tr(self.lang, "alarm_mode_help_continuity"), style=THEME_TEXT)
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "alarm_mode_help_title"), classes="modal-title")
+            yield Static(ev_text, classes="modal-body-text")
+            yield Static(cont_text, classes="modal-body-text")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-alarm-help-back", classes="modal-btn btn-primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-alarm-help-back", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "enter", "q"):
+            event.stop()
+            self.dismiss(None)
+
+
+class AlarmConfigModal(ModalNavMixin[None]):
+    """Compact modal to configure Alarm Mode, Audio, and Visual Alert as a draft."""
+
+    def __init__(self, monitor: ContinuityMonitor, on_changed: Any = None) -> None:
+        super().__init__()
+        self.monitor = monitor
+        self.lang = monitor.language
+        self._on_changed = on_changed
+        self._orig_mode = str(self.monitor.config.get("alarm_mode", "continuity"))
+        self._orig_audio = bool(self.monitor.config.get("audio_enabled", True))
+        self._orig_visual = bool(self.monitor.config.get("visual_mode", False))
+        self._draft_mode = self._orig_mode
+        self._draft_audio = self._orig_audio
+        self._draft_visual = self._orig_visual
+
+    def _mode_btn_label(self) -> str:
+        lbl = tr(self.lang, "mode_continuity" if self._draft_mode == "continuity" else "mode_events")
+        return f"◀ {lbl} ▶"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "alarm_modal_title"), classes="modal-title")
+            with Horizontal(classes="form-row"):
+                yield Static(tr(self.lang, "alarm_lbl_mode"), classes="form-label")
+                yield Button(self._mode_btn_label(), id="btn-alarm-mode", classes="form-toggle-btn")
+                info_btn = Button(Text("ⓘ", style=f"bold {THEME_ACCENT}"), id="btn-alarm-mode-info", classes="inline-info-btn")
+                info_btn.tooltip = tr(self.lang, "alarm_mode_help_tip")
+                yield info_btn
+            with Horizontal(classes="form-row"):
+                yield Static(tr(self.lang, "alarm_lbl_audio"), classes="form-label")
+                yield Checkbox(tr(self.lang, "alarm_chk_audio"), value=self._draft_audio, id="chk-alarm-audio", classes="form-checkbox")
+            with Horizontal(classes="form-row"):
+                yield Static(tr(self.lang, "alarm_lbl_visual"), classes="form-label")
+                yield Checkbox(tr(self.lang, "alarm_chk_visual"), value=self._draft_visual, id="chk-alarm-visual", classes="form-checkbox")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(tr(self.lang, "btn_save"), id="btn-alarm-save", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-alarm-cancel", classes="modal-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-alarm-cancel", Button).focus()
+
+    def _toggle_mode(self) -> None:
+        self._draft_mode = "events" if self._draft_mode == "continuity" else "continuity"
+        self.query_one("#btn-alarm-mode", Button).label = self._mode_btn_label()
+
+    def _open_mode_help(self) -> None:
+        self.app.push_screen(AlarmModeHelpModal(self.lang))
+
+    def _save_and_close(self) -> None:
+        changed = (
+            self._draft_mode != self._orig_mode
+            or self._draft_audio != self._orig_audio
+            or self._draft_visual != self._orig_visual
+        )
+        if not changed:
+            self.dismiss(None)
+            return
+        if self._draft_mode != str(self.monitor.config.get("alarm_mode", "continuity")):
+            self.monitor.toggle_alarm_mode()
+        if self._draft_audio != bool(self.monitor.config.get("audio_enabled", True)):
+            self.monitor.toggle_audio()
+        if self._draft_visual != bool(self.monitor.config.get("visual_mode", False)):
+            self.monitor.toggle_visual_mode()
+        if callable(self._on_changed):
+            self._on_changed("")
+        self.dismiss(None)
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        cid = event.checkbox.id or ""
+        if cid == "chk-alarm-audio":
+            self._draft_audio = bool(event.value)
+        elif cid == "chk-alarm-visual":
+            self._draft_visual = bool(event.value)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "btn-alarm-mode":
+            self._toggle_mode()
+        elif bid == "btn-alarm-mode-info":
+            self._open_mode_help()
+        elif bid == "btn-alarm-save":
+            self._save_and_close()
+        else:
+            self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        focused = self.focused
+        if event.key in ("escape", "q"):
+            event.stop()
+            self.dismiss(None)
+        elif event.key in ("space", "left", "right") and isinstance(focused, Button) and focused.id == "btn-alarm-mode":
+            event.stop()
+            self._toggle_mode()
+        elif event.key in ("space", "enter") and isinstance(focused, Button) and focused.id == "btn-alarm-mode-info":
+            event.stop()
+            self._open_mode_help()
+        elif event.key == "enter" and isinstance(focused, Button) and focused.id == "btn-alarm-save":
+            event.stop()
+            self._save_and_close()
+        elif event.key == "enter" and isinstance(focused, Button) and focused.id == "btn-alarm-cancel":
+            event.stop()
+            self.dismiss(None)
+        elif event.key == "enter" and focused is not None and focused.id in ("btn-alarm-mode", "chk-alarm-audio", "chk-alarm-visual"):
+            event.stop()
+            self.focus_next()
 
 
 class OpenErrorModal(ModalNavMixin[None]):
@@ -742,7 +888,7 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
         with Vertical(classes="modal-box"):
             yield Static(title, classes="modal-title")
             with Horizontal(classes="form-row"):
-                yield Static("Host / IP:", classes="form-label")
+                yield Static(tr(self.lang, "form_host_ip"), classes="form-label")
                 yield Input(value=self.host_val, placeholder="1.1.1.1 / erp.empresa.com", id="inp-host", classes="form-input")
             with Horizontal(classes="form-row"):
                 yield Static(tr(self.lang, "form_port"), classes="form-label")
@@ -760,7 +906,7 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
                 yield Static(tr(self.lang, "form_alerting"), classes="form-label")
                 yield Checkbox(self._mute_label(), value=self.mute_val, id="chk-mute", classes="form-checkbox")
             with Horizontal(classes="form-row"):
-                yield Static("Interfaces:", classes="form-label")
+                yield Static(tr(self.lang, "form_interfaces"), classes="form-label")
                 yield Button(self._ifaces_label(), id="btn-ifaces", classes="form-toggle-btn")
 
             yield Static(tr(self.lang, "form_examples"), classes="modal-hint")
@@ -978,132 +1124,220 @@ class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
                 self._save()
 
 
-class EditPickerModal(ModalNavMixin[tuple[str, int] | None]):
-    """Unified picker to choose any Service, Internet reference, or DNS target to modify."""
+class DeleteTargetConfirmModal(ModalNavMixin[bool]):
+    """Confirm deleting a configured target (safe default focus on Cancel)."""
 
-    def __init__(self, monitor: ContinuityMonitor) -> None:
+    def __init__(self, lang: str, name: str, dest: str) -> None:
         super().__init__()
-        self.monitor = monitor
-        self.lang = monitor.language
-        self.items: list[tuple[str, int, str, str, str]] = []
-        for i, s in enumerate(monitor.config["custom_sites"]):
-            dest = s["host"] if s["method"] in ("icmp", "dns") else f"{s['host']}:{s['port']}"
-            self.items.append(("service", i, s["name"], dest, s["method"].upper()))
-        for i, r in enumerate(monitor.config["internet_references"]):
-            dest = r["host"] if r["method"] == "icmp" else f"{r['host']}:{r['port']}"
-            self.items.append(("internet", i, r["name"], dest, r["method"].upper()))
-        dns_srv = str(monitor.config.get("dns_server", "")).strip()
-        dns_lbl = f"DNS ({dns_srv})" if dns_srv else tr(self.lang, "name_system_dns")
-        dns_host = (
-            str(monitor.config.get("dns_test_hostname", "google.com"))
-            if monitor.config.get("check_dns_resolution", True)
-            else "OFF"
-        )
-        self.items.append(("dns", 0, dns_lbl, dns_host, "DNS"))
+        self.lang = lang
+        self.tgt_name = name
+        self.tgt_dest = dest
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "menu_edit_pick_title"), classes="modal-title")
-            tbl: DataTable[Any] = DataTable(id="edit-table", classes="modal-table", cursor_type="row")
-            tbl.add_columns("#", tr(self.lang, "col_group"), tr(self.lang, "col_name"), tr(self.lang, "col_host"), tr(self.lang, "col_method"))
-            for idx, (kind, _ridx, name, dest, method) in enumerate(self.items):
-                grp = tr(self.lang, "grp_custom" if kind == "service" else "grp_ref")
-                tbl.add_row(str(idx + 1), grp, name, dest, method, key=str(idx))
-            yield tbl
-            yield Static(tr(self.lang, "edit_pick_help"), classes="modal-hint")
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "tgt_act_del"), classes="modal-title")
+            yield Static(tr(self.lang, "tgt_del_prompt", name=self.tgt_name, dest=self.tgt_dest), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(
-                    _btn_text("[Enter]", tr(self.lang, "btn_modify")),
-                    id="btn-pick",
-                    classes="modal-btn btn-primary",
-                )
-                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-cancel", classes="modal-btn")
-
-    def _select_current(self) -> None:
-        tbl = self.query_one("#edit-table", DataTable)
-        if tbl.cursor_row is not None and 0 <= tbl.cursor_row < len(self.items):
-            kind, real_idx, _n, _d, _m = self.items[tbl.cursor_row]
-            self.dismiss((kind, real_idx))
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key.value is not None and event.row_key.value.isdigit():
-            idx = int(event.row_key.value)
-            kind, real_idx, _n, _d, _m = self.items[idx]
-            self.dismiss((kind, real_idx))
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn-pick":
-            self._select_current()
-        else:
-            self.dismiss(None)
-
-    def on_key(self, event: events.Key) -> None:
-        if self.handle_common_nav(event):
-            return
-        if event.key == "escape":
-            event.stop()
-            self.dismiss(None)
-
-
-class RemoveHostModal(ModalNavMixin[tuple[bool, str] | None]):
-    """Select any Service or Internet site to remove (keyboard or mouse click)."""
-
-    def __init__(self, monitor: ContinuityMonitor) -> None:
-        super().__init__()
-        self.monitor = monitor
-        self.lang = monitor.language
-        self.items: list[tuple[str, int, str, str, str]] = []
-        for i, s in enumerate(monitor.config["custom_sites"]):
-            dest = s["host"] if s["method"] in ("icmp", "dns") else f"{s['host']}:{s['port']}"
-            self.items.append(("service", i, s["name"], dest, s["method"].upper()))
-        for i, r in enumerate(monitor.config["internet_references"]):
-            dest = r["host"] if r["method"] == "icmp" else f"{r['host']}:{r['port']}"
-            self.items.append(("internet", i, r["name"], dest, r["method"].upper()))
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "menu_remove_title"), classes="modal-title")
-            tbl: DataTable[Any] = DataTable(id="rm-table", classes="modal-table", cursor_type="row")
-            tbl.add_columns("#", tr(self.lang, "col_group"), tr(self.lang, "col_name"), tr(self.lang, "col_host"), tr(self.lang, "col_method"))
-            for idx, (kind, _ridx, name, dest, method) in enumerate(self.items):
-                grp = tr(self.lang, "grp_custom" if kind == "service" else "grp_ref")
-                tbl.add_row(str(idx + 1), grp, name, dest, method, key=str(idx))
-            yield tbl
-            with Horizontal(classes="modal-btn-bar"):
-                yield Button(
-                    _btn_text("[Enter]", tr(self.lang, "btn_delete")),
-                    id="btn-del",
-                    classes="modal-btn btn-danger",
-                )
+                yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "tgt_act_del")), id="btn-yes", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
 
-    def _delete_idx(self, idx: int) -> None:
-        if 0 <= idx < len(self.items):
-            kind, real_idx, _n, _d, _m = self.items[idx]
-            if kind == "internet":
-                ok, msg = self.monitor.remove_reference(real_idx)
-            else:
-                ok, msg = self.monitor.remove_site(real_idx)
-            self.dismiss((ok, msg))
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key.value is not None and event.row_key.value.isdigit():
-            self._delete_idx(int(event.row_key.value))
+    def on_mount(self) -> None:
+        self.query_one("#btn-cancel", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn-del":
-            tbl = self.query_one("#rm-table", DataTable)
-            if tbl.cursor_row is not None:
-                self._delete_idx(tbl.cursor_row)
+        self.dismiss(event.button.id == "btn-yes")
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("s", "y"):
+            event.stop()
+            self.dismiss(True)
+        elif event.key in ("escape", "n"):
+            event.stop()
+            self.dismiss(False)
+        elif event.key == "enter":
+            focused = self.focused
+            event.stop()
+            self.dismiss(focused is not None and focused.id == "btn-yes")
+
+
+class TargetActionsModal(ModalNavMixin[str | None]):
+    """Compact contextual action menu for a selected target."""
+
+    def __init__(self, lang: str, name: str, dest: str, *, can_delete: bool = True) -> None:
+        super().__init__()
+        self.lang = lang
+        self.tgt_name = name
+        self.tgt_dest = dest
+        self.can_delete = can_delete
+
+    def compose(self) -> ComposeResult:
+        subtitle = f"{self.tgt_name} · {self.tgt_dest}" if self.tgt_dest and self.tgt_dest != self.tgt_name else self.tgt_name
+        with Vertical(classes="modal-box modal-actions"):
+            yield Static(tr(self.lang, "tgt_actions_title"), classes="modal-title")
+            yield Static(subtitle, id="tgt-act-subtitle", classes="modal-hint")
+            with Vertical(classes="action-menu-list"):
+                yield Button(tr(self.lang, "tgt_act_edit"), id="act-tgt-edit", classes="action-menu-btn")
+                if self.can_delete:
+                    yield Button(tr(self.lang, "tgt_act_del"), id="act-tgt-del", classes="action-menu-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#act-tgt-edit", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "act-tgt-edit":
+            self.dismiss("edit")
+        elif bid == "act-tgt-del":
+            self.dismiss("delete")
         else:
             self.dismiss(None)
 
     def on_key(self, event: events.Key) -> None:
         if self.handle_common_nav(event):
             return
-        if event.key == "escape":
+        if event.key in ("escape", "q"):
             event.stop()
             self.dismiss(None)
+        elif event.key == "enter":
+            focused = self.focused
+            if isinstance(focused, Button):
+                event.stop()
+                if focused.id == "act-tgt-edit":
+                    self.dismiss("edit")
+                elif focused.id == "act-tgt-del":
+                    self.dismiss("delete")
+
+
+class TargetsModal(ModalNavMixin[None]):
+    """Unified Targets manager with clean DataTable and contextual Edit/Delete popover."""
+
+    def __init__(self, monitor: ContinuityMonitor, on_changed: Any = None) -> None:
+        super().__init__()
+        self.monitor = monitor
+        self.lang = monitor.language
+        self._on_changed = on_changed
+        self.items: list[tuple[str, int, str, str, str]] = []
+
+    def _collect_items(self) -> list[tuple[str, int, str, str, str]]:
+        out: list[tuple[str, int, str, str, str]] = []
+        for i, s in enumerate(self.monitor.config["custom_sites"]):
+            dest = s["host"] if s["method"] in ("icmp", "dns") else f"{s['host']}:{s['port']}"
+            out.append(("service", i, s["name"], dest, s["method"].upper()))
+        for i, r in enumerate(self.monitor.config["internet_references"]):
+            dest = r["host"] if r["method"] == "icmp" else f"{r['host']}:{r['port']}"
+            out.append(("internet", i, r["name"], dest, r["method"].upper()))
+        if monitor_dns_on(self.monitor):
+            dns_srv = str(self.monitor.config.get("dns_server", "")).strip()
+            dns_lbl = f"DNS ({dns_srv})" if dns_srv else tr(self.lang, "name_system_dns")
+            dns_host = str(self.monitor.config.get("dns_test_hostname", "google.com"))
+            out.append(("dns", 0, dns_lbl, dns_host, "DNS"))
+        return out
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box modal-wide"):
+            yield Static(tr(self.lang, "tgt_mgr_title"), id="tgt-mgr-title", classes="modal-title")
+            yield DataTable(id="targets-table", classes="modal-table", cursor_type="row")
+            yield Static("", id="tgt-mgr-error", classes="modal-error")
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(tr(self.lang, "tgt_mgr_add"), id="btn-tgt-add", classes="modal-btn btn-primary")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-tgt-back", classes="modal-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#tgt-mgr-error", Static).display = False
+        tbl = self.query_one("#targets-table", DataTable)
+        tbl.clear(columns=True)
+        tbl.add_columns("#", tr(self.lang, "col_group"), tr(self.lang, "col_name"), tr(self.lang, "col_host"), tr(self.lang, "col_method"))
+        self._refresh_table()
+        self.query_one("#btn-tgt-back", Button).focus()
+
+    def _refresh_table(self, keep_row: int = 0) -> None:
+        self.items = self._collect_items()
+        tbl = self.query_one("#targets-table", DataTable)
+        tbl.clear()
+        if not self.items:
+            tbl.add_row("—", "—", tr(self.lang, "tgt_mgr_empty"), "—", "—", key="empty")
+            return
+        for idx, (kind, _ridx, name, dest, method) in enumerate(self.items):
+            grp = tr(self.lang, "grp_custom" if kind == "service" else "grp_ref")
+            tbl.add_row(str(idx + 1), grp, name, dest, method, key=str(idx))
+        target_row = min(max(0, keep_row), len(self.items) - 1)
+        tbl.move_cursor(row=target_row)
+
+    def _notify_changed(self, ok: bool, msg: str, severity: str | None = None) -> None:
+        if callable(self._on_changed):
+            sev = severity or ("information" if ok else "error")
+            self._on_changed(msg, sev)
+
+    def _open_add(self) -> None:
+        def _after_add(res: tuple[bool, str] | None) -> None:
+            if res:
+                self._refresh_table(keep_row=len(self.items))
+                self._notify_changed(res[0], res[1])
+        self.app.push_screen(HostFormModal(self.monitor, mode="add"), _after_add)
+
+    def _open_row_actions(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self.items):
+            return
+        kind, real_idx, name, dest, _method = self.items[idx]
+        can_del = True
+
+        def _after_action(act: str | None) -> None:
+            if not act:
+                return
+            if act == "edit":
+                def _after_edit(res: tuple[bool, str] | None) -> None:
+                    if res:
+                        self._refresh_table(keep_row=idx)
+                        self._notify_changed(res[0], res[1])
+                if kind == "dns":
+                    self.app.push_screen(DnsFormModal(self.monitor), _after_edit)
+                elif kind == "internet":
+                    self.app.push_screen(HostFormModal(self.monitor, mode="edit_ref", edit_index=real_idx), _after_edit)
+                else:
+                    self.app.push_screen(HostFormModal(self.monitor, mode="edit_service", edit_index=real_idx), _after_edit)
+            elif act == "delete":
+                def _after_confirm(confirmed: bool) -> None:
+                    if not confirmed:
+                        return
+                    if kind == "service":
+                        ok, msg = self.monitor.remove_site(real_idx)
+                    elif kind == "internet":
+                        ok, msg = self.monitor.remove_reference(real_idx)
+                    else:
+                        dom = str(self.monitor.config.get("dns_test_hostname", "google.com"))
+                        srv = str(self.monitor.config.get("dns_server", ""))
+                        ok, msg = self.monitor.update_dns_settings(False, dom, srv)
+                        if ok:
+                            msg = tr(self.lang, "tgt_dns_removed")
+                    self._refresh_table(keep_row=max(0, idx - 1))
+                    self._notify_changed(ok, msg, severity="warning" if ok else "error")
+                self.app.push_screen(DeleteTargetConfirmModal(self.lang, name, dest), _after_confirm)
+
+        self.app.push_screen(TargetActionsModal(self.lang, name, dest, can_delete=can_del), _after_action)
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key.value is not None and event.row_key.value.isdigit():
+            self._open_row_actions(int(event.row_key.value))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "btn-tgt-add":
+            self._open_add()
+        elif bid == "btn-tgt-back":
+            self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "q"):
+            event.stop()
+            self.dismiss(None)
+
+
+def monitor_dns_on(monitor: ContinuityMonitor) -> bool:
+    return bool(monitor.config.get("check_dns_resolution", True))
 
 
 class InterfacesModal(ModalNavMixin[tuple[bool, str] | None]):
@@ -1790,8 +2024,61 @@ class DeleteServerConfirmModal(ModalNavMixin[bool]):
             self.dismiss(focused is not None and focused.id == "btn-yes")
 
 
+class ServerActionsModal(ModalNavMixin[str | None]):
+    """Compact contextual action menu for a selected server instance."""
+
+    def __init__(self, lang: str, server: dict[str, Any]) -> None:
+        super().__init__()
+        self.lang = lang
+        self.server = server
+
+    def compose(self) -> ComposeResult:
+        name = str(self.server.get("name") or self.server.get("host", ""))
+        sid = str(self.server.get("id") or f"{self.server.get('host', '')}:{self.server.get('port', '')}")
+        subtitle = f"{name} · {sid}" if name and name != self.server.get("host") else sid
+        toggle_lbl = tr(self.lang, "srv_mgr_btn_stop" if self.server.get("running") else "srv_mgr_btn_start")
+        with Vertical(classes="modal-box modal-actions"):
+            yield Static(tr(self.lang, "srv_mgr_actions_title"), classes="modal-title")
+            yield Static(subtitle, id="srv-act-subtitle", classes="modal-hint")
+            with Vertical(classes="action-menu-list"):
+                yield Button(tr(self.lang, "srv_mgr_btn_edit"), id="act-srv-edit", classes="action-menu-btn")
+                yield Button(toggle_lbl, id="act-srv-toggle", classes="action-menu-btn")
+                yield Button(tr(self.lang, "srv_mgr_btn_del"), id="act-srv-del", classes="action-menu-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#act-srv-edit", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "act-srv-edit":
+            self.dismiss("edit")
+        elif bid == "act-srv-toggle":
+            self.dismiss("toggle")
+        elif bid == "act-srv-del":
+            self.dismiss("delete")
+        else:
+            self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "q"):
+            event.stop()
+            self.dismiss(None)
+        elif event.key == "enter":
+            focused = self.focused
+            if isinstance(focused, Button):
+                event.stop()
+                if focused.id == "act-srv-edit":
+                    self.dismiss("edit")
+                elif focused.id == "act-srv-toggle":
+                    self.dismiss("toggle")
+                elif focused.id == "act-srv-del":
+                    self.dismiss("delete")
+
+
 class ServerManagerModal(ModalNavMixin[None]):
-    """Multi-instance HTTP/JSON server manager (add, start/stop, delete)."""
+    """Multi-instance HTTP/JSON server manager with clean DataTable and contextual action menu."""
 
     def __init__(self, monitor: ContinuityMonitor, on_changed: Any = None) -> None:
         super().__init__()
@@ -1799,19 +2086,17 @@ class ServerManagerModal(ModalNavMixin[None]):
         self.lang = monitor.language
         self._on_changed = on_changed
         self._servers: list[dict[str, Any]] = []
+        self._compact_cols: bool = False
+        self._last_counts: tuple[int, int, int] | None = None
+        self._poll_timer: Any = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(tr(self.lang, "srv_mgr_title"), classes="modal-title")
-            tbl: DataTable[Any] = DataTable(id="srv-mgr-table", classes="modal-table", cursor_type="row")
-            self._compact_cols = False
-            yield tbl
+            yield Static(tr(self.lang, "srv_mgr_title"), id="srv-mgr-title", classes="modal-title")
+            yield DataTable(id="srv-mgr-table", classes="modal-table", cursor_type="row")
             yield Static("", id="srv-mgr-error", classes="modal-error")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "srv_mgr_btn_add"), id="btn-srv-add", classes="modal-btn btn-primary")
-                yield Button(tr(self.lang, "srv_mgr_btn_edit"), id="btn-srv-edit", classes="modal-btn")
-                yield Button(tr(self.lang, "srv_mgr_btn_start"), id="btn-srv-toggle", classes="modal-btn")
-                yield Button(tr(self.lang, "srv_mgr_btn_del"), id="btn-srv-del", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-srv-back", classes="modal-btn")
 
     def on_mount(self) -> None:
@@ -1836,32 +2121,45 @@ class ServerManagerModal(ModalNavMixin[None]):
             )
         self._refresh_table()
         self.query_one("#btn-srv-back", Button).focus()
+        self._poll_timer = self.set_interval(0.5, self._poll_states)
 
-    def _selected_server(self) -> dict[str, Any] | None:
+    def on_unmount(self) -> None:
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+            self._poll_timer = None
+
+    def _poll_states(self) -> None:
+        if not self.is_mounted:
+            return
+        cur = self.monitor.get_server_status_counts()
+        if cur != self._last_counts:
+            tbl = self.query_one("#srv-mgr-table", DataTable)
+            self._refresh_table(keep_row=tbl.cursor_row or 0)
+
+    def _selected_server(self) -> tuple[int, dict[str, Any]] | None:
         if not self._servers:
             return None
         tbl = self.query_one("#srv-mgr-table", DataTable)
         row = tbl.cursor_row if (tbl.cursor_row is not None and 0 <= tbl.cursor_row < len(self._servers)) else 0
-        return self._servers[row]
+        return row, self._servers[row]
 
-    def _sync_toggle_button(self) -> None:
-        btn_edit = self.query_one("#btn-srv-edit", Button)
-        btn_toggle = self.query_one("#btn-srv-toggle", Button)
-        btn_del = self.query_one("#btn-srv-del", Button)
-        sel = self._selected_server()
-        if sel is None:
-            btn_edit.disabled = True
-            btn_toggle.disabled = True
-            btn_del.disabled = True
-            btn_toggle.label = tr(self.lang, "srv_mgr_btn_start")
-            return
-        btn_edit.disabled = False
-        btn_toggle.disabled = False
-        btn_del.disabled = False
-        btn_toggle.label = tr(self.lang, "srv_mgr_btn_stop" if sel.get("running") else "srv_mgr_btn_start")
+    def _update_title_summary(self) -> None:
+        active, starting, failed = self.monitor.get_server_status_counts()
+        self._last_counts = (active, starting, failed)
+        parts: list[str] = []
+        if active > 0:
+            parts.append(tr(self.lang, "srv_cnt_active_one" if active == 1 else "srv_cnt_active_many", n=active))
+        if starting > 0:
+            parts.append(tr(self.lang, "srv_cnt_starting", n=starting))
+        if failed > 0:
+            parts.append(tr(self.lang, "srv_cnt_failed_one" if failed == 1 else "srv_cnt_failed_many", n=failed))
+        base = tr(self.lang, "srv_mgr_title")
+        txt = f"{base} · ({', '.join(parts)})" if parts else base
+        self.query_one("#srv-mgr-title", Static).update(txt)
 
     def _refresh_table(self, keep_row: int = 0) -> None:
         self._servers = self.monitor.list_remote_servers()
+        self._update_title_summary()
         tbl = self.query_one("#srv-mgr-table", DataTable)
         tbl.clear()
         if not self._servers:
@@ -1871,11 +2169,16 @@ class ServerManagerModal(ModalNavMixin[None]):
                 tbl.add_row(tr(self.lang, "srv_mgr_empty"), "—", "—", "—", "—", "—", key="empty")
         else:
             for s in self._servers:
-                is_run = bool(s.get("running"))
-                st_txt = Text(
-                    tr(self.lang, "srv_mgr_status_running" if is_run else "srv_mgr_status_stopped"),
-                    style=f"bold {THEME_OK}" if is_run else THEME_MUTED,
-                )
+                st = str(s.get("state") or ("running" if s.get("running") else "stopped"))
+                if st == "running":
+                    st_key, st_style = "srv_mgr_status_running", f"bold {THEME_OK}"
+                elif st == "starting":
+                    st_key, st_style = "srv_mgr_status_starting", f"bold {THEME_ACCENT}"
+                elif st == "failed":
+                    st_key, st_style = "srv_mgr_status_failed", f"bold {THEME_ERR}"
+                else:
+                    st_key, st_style = "srv_mgr_status_stopped", THEME_MUTED
+                st_txt = Text(tr(self.lang, st_key), style=st_style)
                 if self._compact_cols:
                     tbl.add_row(str(s["host"]), str(s["port"]), st_txt, key=str(s["id"]))
                 else:
@@ -1892,7 +2195,6 @@ class ServerManagerModal(ModalNavMixin[None]):
                         key=str(s["id"]),
                     )
             tbl.move_cursor(row=min(max(0, keep_row), len(self._servers) - 1))
-        self._sync_toggle_button()
 
     def _notify_parent(self, msg: str, severity: str = "information") -> None:
         if callable(self._on_changed):
@@ -1912,11 +2214,10 @@ class ServerManagerModal(ModalNavMixin[None]):
         self.app.push_screen(ServerConfigModal(self.monitor), _after_add)
 
     def _open_edit_server(self) -> None:
-        sel = self._selected_server()
-        if sel is None:
+        picked = self._selected_server()
+        if picked is None:
             return
-        tbl = self.query_one("#srv-mgr-table", DataTable)
-        cur = tbl.cursor_row or 0
+        cur, sel = picked
         def _after_edit(res: tuple[str, str, str] | None) -> None:
             if not res:
                 return
@@ -1928,13 +2229,12 @@ class ServerManagerModal(ModalNavMixin[None]):
         self.app.push_screen(ServerConfigModal(self.monitor, edit_server=sel), _after_edit)
 
     def _toggle_selected(self) -> None:
-        sel = self._selected_server()
-        if sel is None:
+        picked = self._selected_server()
+        if picked is None:
             return
+        cur, sel = picked
         err_lbl = self.query_one("#srv-mgr-error", Static)
         err_lbl.display = False
-        tbl = self.query_one("#srv-mgr-table", DataTable)
-        cur = tbl.cursor_row or 0
         sid = str(sel["id"])
         was_running = bool(sel.get("running"))
         load_msg = (
@@ -1967,12 +2267,11 @@ class ServerManagerModal(ModalNavMixin[None]):
         self.app.run_worker(lambda: self.app.call_from_thread(_on_done, _do_toggle()), thread=True)
 
     def _delete_selected(self) -> None:
-        sel = self._selected_server()
-        if sel is None:
+        picked = self._selected_server()
+        if picked is None:
             return
+        cur, sel = picked
         sid = str(sel["id"])
-        tbl = self.query_one("#srv-mgr-table", DataTable)
-        cur = tbl.cursor_row or 0
         def _after_confirm(confirmed: bool | None) -> None:
             if not confirmed:
                 return
@@ -1981,22 +2280,32 @@ class ServerManagerModal(ModalNavMixin[None]):
             self._notify_parent(msg, "warning")
         self.app.push_screen(DeleteServerConfirmModal(self.lang, sid), _after_confirm)
 
-    def on_data_table_row_highlighted(self, _event: DataTable.RowHighlighted) -> None:
-        self._sync_toggle_button()
+    def _open_actions_menu(self) -> None:
+        picked = self._selected_server()
+        if picked is None:
+            return
+        cur, sel = picked
+        tbl = self.query_one("#srv-mgr-table", DataTable)
+
+        def _after_action(act: str | None) -> None:
+            if self.is_mounted and tbl.row_count > cur:
+                tbl.move_cursor(row=cur)
+                tbl.focus()
+            if act == "edit":
+                self._open_edit_server()
+            elif act == "toggle":
+                self._toggle_selected()
+            elif act == "delete":
+                self._delete_selected()
+
+        self.app.push_screen(ServerActionsModal(self.lang, sel), _after_action)
 
     def on_data_table_row_selected(self, _event: DataTable.RowSelected) -> None:
-        self._open_edit_server()
+        self._open_actions_menu()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        bid = event.button.id or ""
-        if bid == "btn-srv-add":
+        if event.button.id == "btn-srv-add":
             self._open_add_server()
-        elif bid == "btn-srv-edit":
-            self._open_edit_server()
-        elif bid == "btn-srv-toggle":
-            self._toggle_selected()
-        elif bid == "btn-srv-del":
-            self._delete_selected()
         else:
             self.dismiss(None)
 
@@ -2019,7 +2328,7 @@ class ServerManagerModal(ModalNavMixin[None]):
             focused = self.focused
             if isinstance(focused, DataTable):
                 event.stop()
-                self._open_edit_server()
+                self._open_actions_menu()
             elif isinstance(focused, Button) and focused.id == "btn-srv-back":
                 event.stop()
                 self.dismiss(None)
@@ -2036,6 +2345,7 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
         self._cli_connected = enabled if prefill_last else False
         self.cur_host = host if prefill_last else ""
         self.cur_port = str(port or 8787) if prefill_last else "8787"
+        self.cur_name = monitor.get_remote_client_name(host, port) if (prefill_last and host) else ""
         self.use_auth = use_auth if prefill_last else True
 
     def compose(self) -> ComposeResult:
@@ -2047,6 +2357,9 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
             with Horizontal(classes="form-row"):
                 yield Static(tr(self.lang, "cli_port_lbl"), classes="form-label")
                 yield Input(value=self.cur_port, placeholder="8787", id="inp-cli-port", classes="form-input")
+            with Horizontal(classes="form-row"):
+                yield Static(tr(self.lang, "cli_name_lbl"), classes="form-label")
+                yield Input(value=self.cur_name, placeholder=tr(self.lang, "cli_name_ph"), id="inp-cli-name", classes="form-input")
             with Horizontal(classes="form-row"):
                 yield Static(tr(self.lang, "cli_auth_lbl"), classes="form-label")
                 yield Checkbox(tr(self.lang, "cli_auth_chk"), value=self.use_auth, id="chk-cli-auth", classes="form-checkbox")
@@ -2090,12 +2403,13 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
             err_lbl.display = True
             return
         port_int = int(port_raw)
+        cli_name = self.query_one("#inp-cli-name", Input).value.strip()
         raw_tok = self.query_one("#inp-cli-token", Input).value.strip() if self.use_auth else ""
         if hasattr(self.app, "show_loading"):
             self.app.show_loading(tr(self.lang, "loading_connecting", host=host, port=port_int))
 
         def _do_connect() -> tuple[bool, str, dict[str, Any] | None]:
-            return self.monitor.configure_remote_client(host, port_int, self.use_auth, raw_tok)
+            return self.monitor.configure_remote_client(host, port_int, self.use_auth, raw_tok, cli_name)
 
         def _on_done(res: tuple[bool, str, dict[str, Any] | None]) -> None:
             if hasattr(self.app, "hide_loading"):
@@ -2127,6 +2441,8 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
         if iid == "inp-cli-host":
             self.query_one("#inp-cli-port", Input).focus()
         elif iid == "inp-cli-port":
+            self.query_one("#inp-cli-name", Input).focus()
+        elif iid == "inp-cli-name":
             self.query_one("#chk-cli-auth", Checkbox).focus()
         elif iid == "inp-cli-token":
             self.query_one("#btn-cli-conn", Button).focus()
@@ -2154,6 +2470,47 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
                     self.dismiss(("disconnected", msg, None))
                 else:
                     self.dismiss(None)
+
+
+class ViewActionsModal(ModalNavMixin[str | None]):
+    """Compact contextual action menu for a configured remote view."""
+
+    def __init__(self, lang: str, label: str) -> None:
+        super().__init__()
+        self.lang = lang
+        self.label = label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box modal-actions"):
+            yield Static(tr(self.lang, "view_actions_title"), classes="modal-title")
+            yield Static(self.label, id="view-act-subtitle", classes="modal-hint")
+            with Vertical(classes="action-menu-list"):
+                yield Button(tr(self.lang, "view_btn_select"), id="act-view-sel", classes="action-menu-btn")
+                yield Button(tr(self.lang, "view_btn_remove"), id="act-view-del", classes="action-menu-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#act-view-sel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "act-view-sel":
+            self.dismiss("select")
+        elif bid == "act-view-del":
+            self.dismiss("remove")
+        else:
+            self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "q"):
+            event.stop()
+            self.dismiss(None)
+        elif event.key == "enter":
+            focused = self.focused
+            if isinstance(focused, Button):
+                event.stop()
+                self.dismiss("select" if focused.id == "act-view-sel" else "remove")
 
 
 class ViewPickerModal(ModalNavMixin[tuple[str, Any] | None]):
@@ -2186,8 +2543,9 @@ class ViewPickerModal(ModalNavMixin[tuple[str, Any] | None]):
                 key_t = (h, p)
                 r_ok, r_snap = self.remote_snaps.get(key_t, (True, None))
                 marker = "● " if self.active_key == key_t else ""
+                cname = self.monitor.get_remote_client_name(h, p)
                 hostname = str((r_snap or {}).get("remote_hostname", ""))
-                disp_name = f"{marker}{hostname}" if hostname else f"{marker}{h}"
+                disp_name = f"{marker}{cname}" if cname else (f"{marker}{hostname}" if hostname else f"{marker}{h}")
                 st_txt = Text(
                     tr(self.lang, "view_status_online" if r_ok else "view_status_offline"),
                     style=f"bold {THEME_OK}" if r_ok else f"bold {THEME_WARN}",
@@ -2197,7 +2555,6 @@ class ViewPickerModal(ModalNavMixin[tuple[str, Any] | None]):
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[Enter]", tr(self.lang, "view_btn_select")), id="btn-view-sel", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[A]", tr(self.lang, "view_btn_add")), id="btn-view-add", classes="modal-btn")
-                yield Button(_btn_text("[D]", tr(self.lang, "view_btn_remove")), id="btn-view-del", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-view-cancel", classes="modal-btn")
 
     def on_mount(self) -> None:
@@ -2208,12 +2565,23 @@ class ViewPickerModal(ModalNavMixin[tuple[str, Any] | None]):
         tbl.focus()
 
     def _pick_row(self, idx: int) -> None:
-        if 0 <= idx < len(self.entries):
-            self.dismiss(("select", self.entries[idx][1]))
+        if not (0 <= idx < len(self.entries)):
+            return
+        kind, payload = self.entries[idx]
+        if kind == "local" or payload is None:
+            self.dismiss(("select", None))
+            return
+        r_host, r_port = payload
+        cname = self.monitor.get_remote_client_name(r_host, r_port)
+        lbl = f"{cname} · {r_host}:{r_port}" if cname else f"{r_host}:{r_port}"
 
-    def _remove_row(self, idx: int) -> None:
-        if 0 <= idx < len(self.entries) and self.entries[idx][1] is not None:
-            self.dismiss(("remove", self.entries[idx][1]))
+        def _after_action(act: str | None) -> None:
+            if act == "select":
+                self.dismiss(("select", payload))
+            elif act == "remove":
+                self.dismiss(("remove", payload))
+
+        self.app.push_screen(ViewActionsModal(self.lang, lbl), _after_action)
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.row_key.value is not None and event.row_key.value.isdigit():
@@ -2227,25 +2595,18 @@ class ViewPickerModal(ModalNavMixin[tuple[str, Any] | None]):
             self._pick_row(row)
         elif bid == "btn-view-add":
             self.dismiss(("add", None))
-        elif bid == "btn-view-del":
-            self._remove_row(row)
         else:
             self.dismiss(None)
 
     def on_key(self, event: events.Key) -> None:
         if self.handle_common_nav(event):
             return
-        tbl = self.query_one("#view-table", DataTable)
-        row = tbl.cursor_row or 0
         if event.key == "escape":
             event.stop()
             self.dismiss(None)
         elif event.key == "a":
             event.stop()
             self.dismiss(("add", None))
-        elif event.key == "d":
-            event.stop()
-            self._remove_row(row)
 
 
 class ClearConnectionsConfirmModal(ModalNavMixin[bool]):
@@ -2266,8 +2627,8 @@ class ClearConnectionsConfirmModal(ModalNavMixin[bool]):
             yield Static(tr(self.lang, "conn_clear_title"), classes="modal-title")
             yield Static(body, classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
-                yield Button(_btn_text("[S / Y]", tr(self.lang, "btn_clear")), id="btn-yes", classes="modal-btn btn-danger")
-                yield Button(_btn_text("[Esc / N]", tr(self.lang, "btn_cancel")), id="btn-no", classes="modal-btn btn-primary")
+                yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_clear")), id="btn-yes", classes="modal-btn btn-danger")
+                yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-no", classes="modal-btn")
 
     def on_mount(self) -> None:
         self.query_one("#btn-no", Button).focus()
@@ -2332,7 +2693,16 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
     def _setup_columns(self) -> None:
         tbl = self.query_one("#conn-hist-table", DataTable)
         tbl.clear(columns=True)
-        if self._compact_cols:
+        if self.server_filter:
+            specs = [
+                ("date", tr(self.lang, "history_col_date")),
+                ("time", tr(self.lang, "history_col_time")),
+                ("event", tr(self.lang, "conn_hist_col_event")),
+                ("client_ip", tr(self.lang, "conn_hist_col_client_ip")),
+                ("client_mac", "MAC"),
+                ("detail", tr(self.lang, "conn_hist_col_detail")),
+            ]
+        elif self._compact_cols:
             specs = [
                 ("date", tr(self.lang, "history_col_date")),
                 ("time", tr(self.lang, "history_col_time")),
@@ -2405,6 +2775,13 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
 
     @staticmethod
     def _extract_server(row: dict[str, str]) -> str:
+        srv_addr = row.get("server_addr", "").strip()
+        if srv_addr:
+            return srv_addr
+        sip = row.get("server_ip", "").strip()
+        sport = row.get("server_port", "").strip()
+        if sip and sport:
+            return f"{sip}:{sport}"
         detail = row.get("detail", "")
         if "srv " in detail:
             part = detail.split("srv ", 1)[1].split()[0].strip()
@@ -2423,15 +2800,29 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
             return time_p
         if col_key == "server":
             return self._extract_server(row)
+        if col_key == "client_ip":
+            cip = row.get("client_ip", "").strip()
+            if cip:
+                return cip
+            ev = row.get("event", "")
+            if ev in ("SERVER_STARTED", "SERVER_STOPPED"):
+                return "—"
+            return row.get("host", "—") or "—"
+        if col_key == "client_mac":
+            return (row.get("client_mac", "") or row.get("mac", "")).strip() or "—"
         if col_key == "event":
             ev = row.get("event", "")
             tr_key = f"conn_ev_{ev}"
             lbl = tr(self.lang, tr_key)
             return lbl if lbl != tr_key else ev
         if col_key == "host":
-            h = row.get("host", "—")
+            ev = row.get("event", "")
+            cip = row.get("client_ip", "").strip()
+            if not cip and ev in ("SERVER_STARTED", "SERVER_STOPPED"):
+                return "—"
+            h = cip or row.get("host", "—")
             hn = row.get("hostname", "")
-            mac = row.get("mac", "")
+            mac = (row.get("client_mac", "") or row.get("mac", "")).strip()
             extra = " · ".join(x for x in (hn, mac) if x)
             return f"{h} ({extra})" if extra else h
         return row.get(col_key, "") or "—"
