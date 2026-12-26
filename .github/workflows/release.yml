@@ -1,9 +1,9 @@
-name: Release Windows Installer
+name: CI & Release Windows Installer
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - "**"
   workflow_dispatch:
     inputs:
       version:
@@ -18,9 +18,11 @@ env:
   PYTHON_MINOR: "3.13"
 
 jobs:
-  build-windows-installer:
-    name: Build Netprobe-Setup.exe (Windows x64)
+  ci-test:
+    name: CI Tests (${{ github.ref_name }})
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
 
     steps:
       - name: Checkout repository
@@ -42,10 +44,8 @@ jobs:
             $toml = Get-Content -Raw -Path "pyproject.toml"
             if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') {
               $version = $matches[1]
-            } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
-              $version = "${{ github.ref_name }}".TrimStart('v')
             } else {
-              throw "Could not determine project version from pyproject.toml or tag."
+              throw "Could not determine project version from pyproject.toml."
             }
           }
           Write-Host "Resolved version: $version"
@@ -54,6 +54,21 @@ jobs:
       - name: Run automated test suite
         shell: pwsh
         run: uv run --with pytest pytest -v
+
+  build-and-release:
+    name: Build & Release (main)
+    needs: ci-test
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Download official unmodified Python Embeddable runtime
         shell: pwsh
@@ -148,10 +163,21 @@ jobs:
           & $launcher --audit
           & $launcher --once --config "$env:RUNNER_TEMP\config.json" --log "$env:RUNNER_TEMP\outages.csv"
 
-      - name: Compile Inno Setup installer (Netprobe-Setup.exe)
+      - name: Build portable ZIP and Inno Setup installer (Netprobe-Setup.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $ver = "${{ needs.ci-test.outputs.version }}"
+          $staging = Join-Path $PWD "dist\staging"
+
+          Get-ChildItem -Path (Join-Path $staging "netprobe") -Recurse -Directory -Filter "__pycache__" |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+          $portableZip = Join-Path $PWD "dist\Netprobe-v$ver-win64-portable.zip"
+          Compress-Archive -Path "$staging\*" -DestinationPath $portableZip -Force
+          $zipHash = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$zipHash  Netprobe-v$ver-win64-portable.zip" | Out-File -FilePath "$portableZip.sha256" -Encoding ascii -NoNewline
+
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) {
             $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -167,7 +193,6 @@ jobs:
             throw "ISCC.exe could not be located."
           }
 
-          $ver = "${{ steps.ver.outputs.version }}"
           & $iscc "/DAppVersion=$ver" "/DStagingDir=..\dist\staging" "packaging\installer.iss"
 
           $setupExe = Join-Path $PWD "dist\Netprobe-Setup.exe"
@@ -178,19 +203,25 @@ jobs:
           "$hash  Netprobe-Setup.exe" | Out-File -FilePath "$setupExe.sha256" -Encoding ascii -NoNewline
           Write-Host "Netprobe-Setup.exe SHA-256: $hash"
 
-      - name: Upload installer artifact
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Netprobe-Setup-windows-x64
+          name: Netprobe-v${{ needs.ci-test.outputs.version }}-windows-x64
           path: |
             dist/Netprobe-Setup.exe
             dist/Netprobe-Setup.exe.sha256
+            dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip
+            dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip.sha256
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release (main only)
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.ci-test.outputs.version }}
+          name: Netprobe v${{ needs.ci-test.outputs.version }}
           generate_release_notes: true
           files: |
             dist/Netprobe-Setup.exe
             dist/Netprobe-Setup.exe.sha256
+            dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip
+            dist/Netprobe-v${{ needs.ci-test.outputs.version }}-win64-portable.zip.sha256

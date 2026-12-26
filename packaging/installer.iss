@@ -3,7 +3,7 @@
 ; Licensed under the Apache License, Version 2.0
 
 #ifndef AppVersion
-  #define AppVersion "1.8.5"
+  #define AppVersion "1.8.6"
 #endif
 
 #ifndef StagingDir
@@ -30,8 +30,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=Netprobe-Setup
-Compression=lzma2/max
-SolidCompression=yes
+Compression=zip/1
+SolidCompression=no
 WizardStyle=modern
 ChangesEnvironment=yes
 CloseApplications=yes
