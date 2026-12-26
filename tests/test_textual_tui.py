@@ -873,6 +873,10 @@ def test_textual_history_exceeds_500_records_and_updates_live(tmp_path: Path) ->
             await pilot.pause()
             modal = app.screen
             assert isinstance(modal, HistoryModal)
+            deadline = time.monotonic() + 5.0
+            while modal.query_one("#history-table").row_count != 500 and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                await pilot.pause()
             assert modal.query_one("#history-table").row_count == 500
             assert "505 registros (últimos 500)" in str(modal.query_one("#history-title").content)
             assert "tz" not in modal._col_keys
@@ -2224,6 +2228,10 @@ def test_daemon_attached_tui_live_updates_and_disconnect_indicator(tmp_path: Pat
                 await asyncio.sleep(0.2)
             await pilot.pause()
             assert proxy.ipc_connected is False
+            snap_deadline = time.monotonic() + 3.0
+            while app._snap.get("daemon_ipc_connected", True) and time.monotonic() < snap_deadline:
+                await asyncio.sleep(0.1)
+                await pilot.pause()
             buf = io.StringIO()
             Console(file=buf, width=120, force_terminal=False).print(app._build_diag_bar())
             assert "DESCONECTADO DEL DAEMON" in buf.getvalue()
