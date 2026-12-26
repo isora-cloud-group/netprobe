@@ -3,7 +3,7 @@
 ; Licensed under the Apache License, Version 2.0
 
 #ifndef AppVersion
-  #define AppVersion "1.8.9"
+  #define AppVersion "1.8.10"
 #endif
 
 #ifndef StagingDir
