@@ -263,6 +263,10 @@ def test_textual_history_sort_live_reload_and_archive(tmp_path: Path) -> None:
             assert isinstance(app.screen, HistoryModal)
             modal = app.screen
             tbl = modal.query_one("#history-table")
+            deadline = time.monotonic() + 5.0
+            while tbl.row_count != 2 and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                await pilot.pause()
             assert tbl.row_count == 2
             assert "2 registros" in str(modal.query_one("#history-title").content)
             assert not any("Ordenar" in str(w.content) or "Sort" in str(w.content) for w in modal.query(".modal-hint"))
