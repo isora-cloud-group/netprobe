@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Client/Server Mode, Audio/Visual Alerts & SecOps Audit (`v1.6.0`)
+### Modular Network Continuity Multimeter with Background Daemon, Client/Server Mode, Audio/Visual Alerts & SecOps Audit (`v1.7.0`)
 
 [![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -40,7 +40,10 @@ flowchart LR
 - **Simultaneous multi-interface probing:** native IPv4 adapter discovery and socket binding (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux) with per-adapter RFC 1035 DNS queries.
 - **Client / Server Remote Monitoring Mode (`[S]`, `[K]`, `[R]`):** Run one or multiple simultaneous interface-bound HTTP/JSON status servers (encrypted Bearer tokens at rest, non-blocking async startup with live `starting` / `active` / `failed` badges, connected clients drilldown, and atomic JSONL `connections_history.jsonl` with dual filtered/global views). In Client mode, assign optional labels (`Office`, `Home`) to remote servers, auto-switch to any failing/down remote (`REMOTE DOWN`), and enforce client-local alarm settings over remote state.
 - **Unified Targets & Draft Alarm Configuration (`[T]`, `[B]`):** Manage all monitored targets (`Service`, `Internet`, and `System DNS`) from a single `Targets` table with contextual `Edit` / `Delete` popovers, and configure `Alarm Mode` (`EVENTS` / `CONTINUITY`), `Sound alert`, and `Visual alert` as a silent draft in `[B] Alarm` with contextual `ⓘ` mode help.
-- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring a 3-breakpoint responsive layout (`>= 110`, `70–109`, `< 70` cols), scalable 2-line executive header with live `HH:MM:SS (UTC±HH:MM)` clock, continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts (capped at 2), `4×3` column-major footer with vertically aligned `ⓘ` tooltips, `ModalNavMixin` (`↑`/`↓`, `←`/`→`, `Home`/`End`, safe focus), and column-header sorting in `[H]`.
+- **Background Daemon & Localhost IPC (`[G]`, `--daemon`, `--attach`, `--attach-alert`):** Run the headless monitoring backend (`netprobe/core/daemon.py`) without Textual dependencies and attach/detach the TUI over authenticated localhost TCP JSON Lines (`127.0.0.1`, token in `data/daemon.json`, PID in `data/netprobe.pid`, logs in `data/logs/daemon.log`). Closing an attached TUI prompts **Return to background** vs **Stop monitoring and exit**, and outages automatically reopen a maximized terminal window directly without `powershell.exe` startup delays.
+- **User-Space Installer & Centralized `data/` (`[N]`, `--install`, `--uninstall`, `--install-status`):** Run in Portable Mode (`./data/`) or install without admin rights to `%LOCALAPPDATA%\Netprobe` (Windows) / `~/.local/share/netprobe` (Linux/macOS), backing up prior versions to `releases/v<version>/` and preserving `data/` on uninstall.
+- **Transparent Background, Adaptive Themes & Visual Alert Banner:** `netprobe-dark` / `netprobe-light` themes adapt to terminal contrast with transparent main surfaces and solid modal popovers. When **Visual Alert** is enabled, outages replace the top logo with a 0.5 s blinking full-width banner in high-contrast black (`#000000`) on bright red (`#ff3b30` for interface/network outages) or bright yellow (`#ffcc00` for service-only outages).
+- **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring a 3-breakpoint responsive layout (`>= 110`, `70–109`, `< 70` cols), scalable 2-line executive header with live `HH:MM:SS (UTC±HH:MM)` clock, continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts (capped at 2), strict 3-row column-major footer with `cell_len`-aligned `ⓘ` tooltips, `ModalNavMixin` (`↑`/`↓`, `←`/`→`, `Home`/`End`, safe focus), and `scroll_x`-preserving live sorting in `[H]`.
 - **Isolated `.venv` Launchers:** `run.ps1`, `run.bat`, and `run.sh` automatically create `.venv/`, install `requirements.txt` when needed, and forward CLI flags without modifying global Python packages.
 - **Core Reliability & Security Fixes:** Unlocked VPN OS-default probing outside `self._lock`, `_config_generation` stale-probe discard, real `timeout_s` + literal-IPv4 fast path in bound `check_tcp`, atomic `.tmp` + `os.replace` writes, and `AudioEngine.clear_active()`.
 
@@ -59,7 +62,7 @@ flowchart LR
 | `R` | In Client Mode: **Switch View** between Local and configured remote servers. In Server Mode: manage **Active Servers** (multi-instance HTTP/JSON). |
 | `H` | Open live-updating **Event History** (renders latest 500 rows with real total count in title, local-timezone timestamps, `↑/↓`/`PgUp`/`PgDn`/`Home`/`End`, `[O]` Open in editor, `[C]` Archive & clear). |
 | `M` / `V` | Quick global shortcuts to mute/unmute **Sound alert** (`M`) or toggle solid header **Visual alert** (`V`). |
-| `L` / `C` / `N` / `X` / `Q` | Switch language (`EN`/`ES`), view credits/uninstall (`C`), install to user space in Portable Mode (`N`), reset `data/config.json` (`X`), or exit cleanly (`Q`). |
+| `L` / `C` / `G` / `N` / `X` / `Q` | Switch language (`EN`/`ES`), view credits/uninstall (`C`), switch to **Background Daemon** (`G`), install to user space in Portable Mode (`N`), reset `data/config.json` (`X`), or exit cleanly (`Q`). |
 | `?` / `F1` | Open the **Quick Help** modal (`F1` at any width, `?` on `>= 70` cols), or **Quick Menu** in compact sidecar mode (`< 70` cols). |
 
 ### Synthesized Audio Signatures (16-bit PCM WAV, 10 ms Fade)
@@ -73,7 +76,22 @@ flowchart LR
 
 ---
 
-## 4. Quick Start
+## 4. Quick Start & Project Structure
+
+```text
+netprobe/
+├── data/                  # Runtime data (config.json, .netprobe.key, daemon.json, netprobe.pid, logs/)
+├── docs/                  # USER_MANUAL.md & DESIGN_SYSTEM.md
+├── netprobe/
+│   ├── core/              # engine.py, probes.py, interfaces.py, logging_csv.py, remote.py, daemon.py, installer.py
+│   ├── tui/               # textual_app.py, modals.py, widgets.py, theme.py, netprobe.tcss, compact.py, app.py
+│   ├── audio.py           # 16-bit PCM WAV synthesizer
+│   ├── audit.py           # AST/bytecode parity & decompilation
+│   ├── cli.py             # CLI entry point & flag dispatcher
+│   └── models.py          # Constants, dataclasses & ES/EN i18n
+├── pyproject.toml         # Source of truth for package metadata & dependencies (with uv.lock)
+└── requirements.txt       # Synchronized via: uv export --no-hashes --no-dev -o requirements.txt
+```
 
 Recommended (auto-creates an isolated `.venv` and installs dependencies without touching global Python packages):
 
@@ -87,25 +105,31 @@ Recommended (auto-creates an isolated `.venv` and installs dependencies without 
 ./run.sh
 ```
 
-Or run manually:
+Or run manually (`pyproject.toml` and `uv.lock` are the source of truth; `requirements.txt` is kept in sync for `pip`):
 
 ```bash
 pip install -r requirements.txt
 python -m netprobe
 ```
 
-```bash
-python -m netprobe --once                  # Run one probe cycle and exit
-python -m netprobe --list-interfaces       # List detected IPv4 network adapters
-python -m netprobe --interfaces wan        # Probe all WAN-capable adapters simultaneously
-python -m netprobe --lang en               # Override UI language (auto, en, es)
-python -m netprobe --install               # Install/update to user space (backs up prior code to releases/)
-python -m netprobe --install-status        # Show portable/installed mode, PATH status, and data/ path
-python -m netprobe --uninstall             # Uninstall from user space and PATH (preserves data/ and logs)
-python -m netprobe --reset                 # Reset data/config.json to factory defaults (keeps data/logs/)
-python -m netprobe --audit                 # Read-only AST/bytecode parity audit
-python -m netprobe --decompile ./audit_out # Export package sources, .dis bytecode, and SHA-256 manifest
-```
+### CLI Flags Reference
+
+| Flag | Description |
+| :--- | :--- |
+| `--once` | Run one probe cycle, print status, and exit. |
+| `--list-interfaces` | List detected IPv4 network adapters and exit. |
+| `-i`, `--interfaces SPEC` | Probe specific adapters simultaneously (`wan`, `all`, `default`, or comma-separated names). |
+| `--lang {auto,en,es}` | Override UI language. |
+| `--config PATH` / `--log PATH` | Override `data/config.json` or `data/logs/outages.csv` paths. |
+| `--daemon` | Run the headless monitoring backend daemon without opening the TUI. |
+| `--attach` / `--attach-alert` | Attach the TUI to a running background daemon (normal or alert-focused). |
+| `--stop-daemon` | Stop the running background monitoring daemon and exit. |
+| `--install` | Install or update Netprobe in user space (stops active processes, backs up prior code to `releases/`). |
+| `--install-status` / `--status` | Show portable/installed mode, paths, version, and `PATH` status. |
+| `--uninstall` | Uninstall from user space and `PATH` (**preserves `data/` and logs**). |
+| `--reset` | Reset `data/config.json` to factory defaults (keeps `data/logs/`). |
+| `--audit` | Run read-only in-memory AST/bytecode parity audit. |
+| `--decompile DIR` | Export package sources, `.dis` bytecode disassembly, and SHA-256 manifest. |
 
 ---
 

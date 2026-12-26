@@ -9,20 +9,30 @@ import hmac
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+import traceback
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from netprobe.audio import AudioEngine
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.installer import get_data_dir
+from netprobe.core.interfaces import discover_network_interfaces
 from netprobe.core.logging_csv import OutageLogger, load_config, save_config
-from netprobe.core.remote import RemoteServerManager, snapshot_from_json_dict, snapshot_to_json_dict
+from netprobe.core.remote import (
+    CONNECTIONS_LOG_FILENAME,
+    ConnectionLogger,
+    RemoteServerManager,
+    snapshot_from_json_dict,
+    snapshot_to_json_dict,
+)
 from netprobe.models import (
     CONFIG_FILENAME,
     LOG_DIR,
@@ -31,11 +41,56 @@ from netprobe.models import (
     VERSION,
     get_base_dir,
     resolve_language,
+    tr,
 )
 
 PID_FILENAME = "netprobe.pid"
 DAEMON_STATE_FILENAME = "daemon.json"
 DAEMON_LOG_FILENAME = "daemon.log"
+IPC_PROTOCOL_VERSION = 2
+_MAX_IPC_BYTES = 4 * 1024 * 1024
+
+_ALLOWED_RPC_METHODS = frozenset({
+    "add_site",
+    "update_site",
+    "remove_site",
+    "add_reference",
+    "update_reference",
+    "remove_reference",
+    "update_dns_settings",
+    "set_interfaces",
+    "toggle_interface_alert",
+    "reset_to_defaults",
+    "get_remote_client_credentials",
+    "configure_remote_client",
+    "disconnect_remote_client",
+    "list_remote_clients",
+    "get_remote_client_name",
+    "list_remote_servers",
+    "add_and_start_remote_server",
+    "edit_remote_server_by_id",
+    "start_remote_server_by_id",
+    "stop_remote_server_by_id",
+    "remove_remote_server_by_id",
+    "get_server_status_counts",
+    "stop_remote_server",
+    "set_execution_mode",
+    "set_vpn_mode",
+})
+
+
+def _log_daemon_error(data_dir: Path, context: str, exc: BaseException | str) -> None:
+    """Append a timestamped error entry to data/logs/daemon.log without raising."""
+    try:
+        log_path = data_dir / LOG_DIR / DAEMON_LOG_FILENAME
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().astimezone().isoformat(timespec="seconds")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"[{ts}] [{context}] {exc}\n")
+            if isinstance(exc, BaseException) and exc.__traceback__ is not None:
+                traceback.print_exception(type(exc), exc, exc.__traceback__, file=fh)
+    except OSError:
+        pass
 
 
 def is_pid_alive(pid: int) -> bool:
@@ -105,6 +160,11 @@ def write_daemon_files(data_dir: Path, pid: int, port: int, token: str) -> None:
     tmp_p.write_text(str(pid), encoding="utf-8")
     os.replace(tmp_p, pp)
     tmp_s.write_text(json.dumps({"pid": pid, "port": port, "token": token}, indent=2), encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(tmp_s, 0o600)
+        except OSError:
+            pass
     os.replace(tmp_s, sp)
 
 
@@ -138,6 +198,8 @@ def ipc_request(
             if not chunk:
                 break
             buf.extend(chunk)
+            if len(buf) > _MAX_IPC_BYTES:
+                return {"ok": False, "error": "response_too_large"}
             if b"\n" in buf:
                 break
     line = bytes(buf).split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
@@ -163,7 +225,21 @@ def cleanup_stale_daemon_files(data_dir: Path) -> dict[str, Any] | None:
         try:
             resp = ipc_request(int(state["port"]), str(state["token"]), "ping", timeout_s=1.0)
             if resp.get("ok"):
-                return state
+                proto = int(resp.get("ipc_protocol", 1))
+                if proto >= IPC_PROTOCOL_VERSION:
+                    return state
+                _log_daemon_error(
+                    data_dir,
+                    "stale_protocol",
+                    f"Stopping outdated daemon pid={pid} port={state['port']} ipc_protocol={proto} < {IPC_PROTOCOL_VERSION}",
+                )
+                try:
+                    ipc_request(int(state["port"]), str(state["token"]), "stop_daemon", timeout_s=1.5)
+                except (OSError, ValueError):
+                    pass
+                deadline = time.monotonic() + 2.0
+                while is_pid_alive(pid) and time.monotonic() < deadline:
+                    time.sleep(0.1)
         except (OSError, ValueError):
             pass
 
@@ -213,65 +289,134 @@ class DaemonOutageWatcher:
         return False
 
 
-def _netprobe_cli_command(base_dir: Path) -> str:
+def _ps_quote(value: str) -> str:
+    return value.replace("'", "''")
+
+
+def _resolve_console_attach_command(base_dir: Path) -> tuple[list[str], str]:
+    """Return (argv, shell_command_str) for launching interactive `netprobe --attach-alert`."""
+    bdir = base_dir.resolve()
+    if os.name == "nt":
+        bin_exe = bdir / "bin" / "netprobe.exe"
+        if bin_exe.is_file():
+            exe = str(bin_exe)
+            return [exe, "--attach-alert"], f"& '{_ps_quote(exe)}' --attach-alert"
+        venv_py = bdir / ".venv" / "Scripts" / "python.exe"
+        if venv_py.is_file():
+            py_exe = str(venv_py)
+            return [py_exe, "-m", "netprobe", "--attach-alert"], f"& '{_ps_quote(py_exe)}' -m netprobe --attach-alert"
+        bin_cmd = bdir / "bin" / "netprobe.cmd"
+        if bin_cmd.is_file():
+            cmd_path = str(bin_cmd)
+            return ["cmd.exe", "/c", cmd_path, "--attach-alert"], f"cmd.exe /c \"{cmd_path}\" --attach-alert"
+        if getattr(sys, "frozen", False):
+            exe = str(Path(sys.executable).resolve())
+            return [exe, "--attach-alert"], f"& '{_ps_quote(exe)}' --attach-alert"
+        py_path = Path(sys.executable).resolve()
+        if py_path.name.lower() == "pythonw.exe":
+            console_py = py_path.with_name("python.exe")
+            if console_py.is_file():
+                py_path = console_py
+        py_exe = str(py_path)
+        return [py_exe, "-m", "netprobe", "--attach-alert"], f"& '{_ps_quote(py_exe)}' -m netprobe --attach-alert"
+
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
-    return f'"{sys.executable}" -m netprobe'
+        exe = str(Path(sys.executable).resolve())
+        return [exe, "--attach-alert"], f"{shlex.quote(exe)} --attach-alert"
+    py_exe = str(Path(sys.executable).resolve())
+    return [py_exe, "-m", "netprobe", "--attach-alert"], f"{shlex.quote(py_exe)} -m netprobe --attach-alert"
+
+
+def _log_launch_event(data_dir: Path, log_path: Path | None, msg: str) -> None:
+    target = log_path or (data_dir / LOG_DIR / DAEMON_LOG_FILENAME)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().astimezone().isoformat(timespec="seconds")
+        with open(target, "a", encoding="utf-8") as fh:
+            fh.write(f"[{ts}] [alert_launch] {msg}\n")
+    except OSError:
+        pass
 
 
 def launch_fullscreen_attach_terminal(base_dir: Path | None = None, log_path: Path | None = None) -> bool:
-    """Open a maximized/fullscreen terminal running `netprobe --attach-alert`."""
+    """Open a maximized/fullscreen terminal running `netprobe --attach-alert` directly (no PowerShell delay)."""
     bdir = (base_dir or get_base_dir()).resolve()
-    cmd_str = _netprobe_cli_command(bdir)
+    ddir = get_data_dir(bdir)
+    argv, cmd_str = _resolve_console_attach_command(bdir)
+
     if os.name == "nt":
+        env = os.environ.copy()
+        if not getattr(sys, "frozen", False):
+            prev_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{bdir}{os.pathsep}{prev_pp}" if prev_pp else str(bdir)
+
         wt = shutil.which("wt.exe")
+        if wt:
+            wt_cmd = [wt, "--maximized", "-d", str(bdir), "--", *argv]
+            _log_launch_event(ddir, log_path, f"cwd={bdir} cmd={wt_cmd!r}")
+            try:
+                subprocess.Popen(
+                    wt_cmd,
+                    cwd=str(bdir),
+                    env=env,
+                    stdin=None,
+                    stdout=None,
+                    stderr=None,
+                    close_fds=True,
+                )
+                return True
+            except OSError as exc:
+                _log_launch_event(ddir, log_path, f"wt.exe failed: {exc}")
+
+        _log_launch_event(ddir, log_path, f"cwd={bdir} fallback_cmd={argv!r}")
+        kwargs: dict[str, Any] = {
+            "cwd": str(bdir),
+            "env": env,
+            "stdin": None,
+            "stdout": None,
+            "stderr": None,
+            "creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            "close_fds": True,
+        }
+        startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+        if startupinfo_cls is not None:
+            si = startupinfo_cls()
+            si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+            si.wShowWindow = 3  # SW_MAXIMIZE
+            kwargs["startupinfo"] = si
         try:
-            if wt:
-                subprocess.Popen(
-                    [wt, "--maximized", "powershell.exe", "-NoExit", "-Command", f"& {cmd_str} --attach-alert"],
-                    cwd=str(bdir),
-                )
-            else:
-                subprocess.Popen(
-                    [
-                        "powershell.exe",
-                        "-NoProfile",
-                        "-Command",
-                        f"Start-Process powershell.exe -WindowStyle Maximized -ArgumentList '-NoExit','-Command','& {cmd_str} --attach-alert'",
-                    ],
-                    cwd=str(bdir),
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
+            subprocess.Popen(argv, **kwargs)
             return True
-        except OSError:
+        except OSError as exc:
+            _log_launch_event(ddir, log_path, f"direct console fallback failed: {exc}")
             return False
 
     # Linux / macOS fallback
     if sys.platform == "darwin":
+        mac_cmd = ["open", "-a", "Terminal", str(bdir)]
+        _log_launch_event(ddir, log_path, f"cwd={bdir} cmd={mac_cmd!r}")
         try:
-            subprocess.Popen(["open", "-a", "Terminal", str(bdir)], cwd=str(bdir))
+            subprocess.Popen(mac_cmd, cwd=str(bdir))
             return True
-        except OSError:
+        except OSError as exc:
+            _log_launch_event(ddir, log_path, f"Terminal launch failed: {exc}")
             return False
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         for term, args in (
-            ("gnome-terminal", ["--full-screen", "--", "sh", "-c", f"{cmd_str} --attach-alert; exec sh"]),
-            ("xterm", ["-fullscreen", "-e", f"{cmd_str} --attach-alert"]),
+            ("gnome-terminal", ["--full-screen", "--", "sh", "-c", f"{cmd_str}; exec sh"]),
+            ("xterm", ["-fullscreen", "-e", shlex.quote(cmd_str)]),
         ):
             exe = shutil.which(term)
             if exe:
+                full_cmd = [exe, *args]
+                _log_launch_event(ddir, log_path, f"cwd={bdir} cmd={full_cmd!r}")
                 try:
-                    subprocess.Popen([exe, *args], cwd=str(bdir), start_new_session=True)
+                    subprocess.Popen(full_cmd, cwd=str(bdir), start_new_session=True)
                     return True
-                except OSError:
+                except OSError as exc:
+                    _log_launch_event(ddir, log_path, f"{term} failed: {exc}")
                     continue
-    if log_path is not None:
-        try:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(log_path, "a", encoding="utf-8") as fh:
-                fh.write("Outage detected in headless mode; no GUI terminal emulator available.\n")
-        except OSError:
-            pass
+    _log_launch_event(ddir, log_path, "Outage detected in headless mode; no GUI terminal emulator available.")
     return False
 
 
@@ -287,7 +432,8 @@ def spawn_detached_daemon(
     *,
     base_dir: Path | None = None,
     data_dir: Path | None = None,
-    wait_timeout_s: float = 5.0,
+    wait_timeout_s: float = 10.0,
+    lang: str = "en",
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """Launch `netprobe --daemon` completely detached from the current console and wait for IPC readiness."""
     bdir = (base_dir or get_base_dir()).resolve()
@@ -297,34 +443,75 @@ def spawn_detached_daemon(
     log_dir.mkdir(parents=True, exist_ok=True)
     dlog = log_dir / DAEMON_LOG_FILENAME
 
+    # Clean stale PID/IPC files ONCE before spawning (never inside the wait loop)
+    existing = cleanup_stale_daemon_files(ddir)
+    if existing is not None:
+        return True, "", existing
+
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--daemon"]
     else:
         cmd = [_choose_windows_pythonw() if os.name == "nt" else sys.executable, "-m", "netprobe", "--daemon"]
 
+    env = os.environ.copy()
+    if not getattr(sys, "frozen", False):
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{bdir}{os.pathsep}{prev_pp}" if prev_pp else str(bdir)
+
+    log_start_pos = dlog.stat().st_size if dlog.is_file() else 0
     with open(dlog, "a", encoding="utf-8") as log_fh:
         kwargs: dict[str, Any] = {
             "cwd": str(bdir),
+            "env": env,
             "stdin": subprocess.DEVNULL,
             "stdout": log_fh,
             "stderr": log_fh,
         }
         if os.name == "nt":
-            DETACHED_PROCESS = 0x00000008
             CREATE_NEW_PROCESS_GROUP = 0x00000200
             CREATE_NO_WINDOW = 0x08000000
-            kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         else:
             kwargs["start_new_session"] = True
-        subprocess.Popen(cmd, **kwargs)
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+        except OSError as exc:
+            _log_daemon_error(ddir, "spawn_daemon", exc)
+            return False, tr(lang, "daemon_start_timeout_detail", detail=str(exc)), None
 
     deadline = time.monotonic() + wait_timeout_s
     while time.monotonic() < deadline:
-        st = cleanup_stale_daemon_files(ddir)
+        st = read_daemon_state(ddir)
         if st is not None:
-            return True, "", st
-        time.sleep(0.1)
-    return False, "Daemon did not become ready on local IPC in time.", None
+            try:
+                resp = ipc_request(int(st["port"]), str(st["token"]), "ping", timeout_s=1.0)
+                if resp.get("ok") and int(resp.get("ipc_protocol", 1)) >= IPC_PROTOCOL_VERSION:
+                    return True, "", st
+            except (OSError, ValueError):
+                pass
+        if proc.poll() is not None:
+            break
+        time.sleep(0.15)
+
+    detail = ""
+    try:
+        if dlog.is_file():
+            with open(dlog, "rb") as fh:
+                fh.seek(log_start_pos)
+                new_text = fh.read().decode("utf-8", errors="replace")
+            lines = [ln.strip() for ln in new_text.splitlines() if ln.strip()]
+            if lines:
+                detail = lines[-1]
+    except OSError:
+        pass
+    if not detail and proc.poll() is not None:
+        detail = f"exit code {proc.returncode}"
+    err_msg = (
+        tr(lang, "daemon_start_timeout_detail", detail=detail)
+        if detail
+        else tr(lang, "daemon_start_timeout")
+    )
+    return False, err_msg, None
 
 
 class NetprobeDaemon:
@@ -381,6 +568,7 @@ class NetprobeDaemon:
             writer.write((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
             await writer.drain()
         except Exception as exc:
+            _log_daemon_error(self.data_dir, "ipc_client", exc)
             try:
                 writer.write((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
                 await writer.drain()
@@ -389,12 +577,13 @@ class NetprobeDaemon:
         finally:
             try:
                 writer.close()
+                await writer.wait_closed()
             except Exception:
                 pass
 
     def _dispatch_command(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any]:
         if cmd == "ping":
-            return {"ok": True, "version": VERSION, "pid": os.getpid()}
+            return {"ok": True, "version": VERSION, "pid": os.getpid(), "ipc_protocol": IPC_PROTOCOL_VERSION}
         if cmd == "get_state":
             return {"ok": True, "state": self._serialize_state(), "ui_attached": self.ui_attached}
         if cmd == "attach_ui":
@@ -415,11 +604,30 @@ class NetprobeDaemon:
         if cmd == "set_config":
             if isinstance(payload.get("config"), dict):
                 save_config(self.monitor.config_path, payload["config"])
+                cfg, _w = load_config(self.monitor.config_path)
                 with self.monitor._lock:
-                    self.monitor.config = payload["config"]
-                    self.monitor.language = resolve_language(payload["config"].get("language", "auto"))
+                    self.monitor.config = cfg
+                    self.monitor.language = resolve_language(cfg.get("language", "auto"))
                     self.monitor._config_generation += 1
             return {"ok": True}
+        if cmd == "rpc":
+            method = str(payload.get("method", ""))
+            if method not in _ALLOWED_RPC_METHODS:
+                return {"ok": False, "error": f"disallowed_rpc:{method}"}
+            args = payload.get("args", [])
+            kwargs = payload.get("kwargs", {})
+            if not isinstance(args, list) or not isinstance(kwargs, dict):
+                return {"ok": False, "error": "invalid_rpc_params"}
+            fn = getattr(self.monitor, method)
+            res = fn(*args, **kwargs)
+            if method == "configure_remote_client" and isinstance(res, tuple) and len(res) == 3 and isinstance(res[2], dict):
+                res = (res[0], res[1], snapshot_to_json_dict(res[2]))
+            return {
+                "ok": True,
+                "result": res,
+                "state": self._serialize_state(),
+                "config": self.monitor.config,
+            }
         if cmd == "stop_daemon":
             self._stop_event.set()
             return {"ok": True}
@@ -458,13 +666,16 @@ class NetprobeDaemon:
     def _run_probe_loop(self) -> None:
         while not self._stop_event.is_set():
             start = time.monotonic()
-            self.monitor.run_cycle()
-            snap = self._serialize_state()
-            if self._watcher.evaluate(snap, ui_attached=self.ui_attached):
-                try:
-                    self._on_alert_reopen()
-                except Exception:
-                    pass
+            try:
+                self.monitor.run_cycle()
+                snap = self._serialize_state()
+                if self._watcher.evaluate(snap, ui_attached=self.ui_attached):
+                    try:
+                        self._on_alert_reopen()
+                    except Exception as exc:
+                        _log_daemon_error(self.data_dir, "alert_reopen", exc)
+            except Exception as exc:
+                _log_daemon_error(self.data_dir, "probe_loop", exc)
             wait_s = max(0.1, float(self.monitor.config.get("interval_s", 2.0)) - (time.monotonic() - start))
             self._stop_event.wait(wait_s)
 
@@ -498,6 +709,8 @@ class DaemonClientMonitor:
         config_path: Path,
         logger: OutageLogger,
         audio: AudioEngine,
+        *,
+        auto_attach: bool = True,
     ) -> None:
         self.daemon_port = int(port)
         self.daemon_token = str(token)
@@ -506,6 +719,12 @@ class DaemonClientMonitor:
         self.audio = audio
         self.remote_manager = RemoteServerManager()
         self.is_daemon_client = True
+        self.ipc_connected = False
+        self.ipc_error = ""
+        self._last_rpc_error = ""
+        self.ipc_reconnect_attempts = 0
+        self._data_dir = logger.path.parent.parent if logger.path.parent.name == LOG_DIR else logger.path.parent
+        self.conn_logger = ConnectionLogger(self._data_dir / LOG_DIR / CONNECTIONS_LOG_FILENAME)
 
         cfg, _w = load_config(config_path)
         self.config: dict[str, Any] = cfg
@@ -513,19 +732,29 @@ class DaemonClientMonitor:
         self._last_snap: dict[str, Any] = {}
         self.contexts: list[Any] = []
         self._attached = False
-        self.attach()
+        self._connecting = not auto_attach
+        if auto_attach:
+            self.attach()
+
+    @property
+    def remote_server(self) -> Any:
+        return None
 
     def attach(self) -> None:
         resp = ipc_request(self.daemon_port, self.daemon_token, "attach_ui")
         if resp.get("ok") and isinstance(resp.get("state"), dict):
             self._attached = True
+            self._connecting = False
+            self.ipc_connected = True
+            self.ipc_error = ""
+            self.ipc_reconnect_attempts = 0
             self._last_snap = snapshot_from_json_dict(resp["state"])
 
     def detach(self) -> None:
         if self._attached:
             try:
                 ipc_request(self.daemon_port, self.daemon_token, "detach_ui", timeout_s=1.0)
-            except OSError:
+            except (OSError, ValueError):
                 pass
             self._attached = False
 
@@ -533,18 +762,45 @@ class DaemonClientMonitor:
         try:
             resp = ipc_request(self.daemon_port, self.daemon_token, "stop_daemon", timeout_s=1.5)
             self._attached = False
+            self.ipc_connected = False
             return bool(resp.get("ok"))
-        except OSError:
+        except (OSError, ValueError):
             return False
 
     def run_cycle(self) -> None:
-        """Fetch latest state from the daemon (never runs duplicate probes locally)."""
+        """Fetch latest state from the daemon with automatic reconnect and error logging."""
         try:
+            if not self._attached:
+                self.attach()
+                if self._attached:
+                    return
             resp = ipc_request(self.daemon_port, self.daemon_token, "get_state", timeout_s=2.0)
             if resp.get("ok") and isinstance(resp.get("state"), dict):
                 self._last_snap = snapshot_from_json_dict(resp["state"])
-        except OSError:
-            pass
+                self._connecting = False
+                self.ipc_connected = True
+                self.ipc_error = ""
+                self.ipc_reconnect_attempts = 0
+                return
+            raise RuntimeError(str(resp.get("error") or "invalid_ipc_response"))
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._connecting = False
+            self.ipc_connected = False
+            self.ipc_error = str(exc)
+            self.ipc_reconnect_attempts += 1
+            _log_daemon_error(self._data_dir, "client_ipc", exc)
+            # Attempt transparent reconnect in case daemon restarted on a new port
+            st = read_daemon_state(self._data_dir)
+            if st is not None:
+                new_port = int(st.get("port", 0))
+                new_tok = str(st.get("token", ""))
+                if new_port > 0 and new_tok and (new_port != self.daemon_port or new_tok != self.daemon_token):
+                    self.daemon_port = new_port
+                    self.daemon_token = new_tok
+                    try:
+                        self.attach()
+                    except (OSError, ValueError, RuntimeError) as rec_exc:
+                        _log_daemon_error(self._data_dir, "client_reconnect", rec_exc)
 
     def get_snapshot(self) -> dict[str, Any]:
         snap = dict(self._last_snap) if self._last_snap else {
@@ -560,8 +816,9 @@ class DaemonClientMonitor:
             "interfaces": [],
             "custom_sites": [],
             "recent_events": [],
-            "outages": 0,
-            "uptime_pct": 100.0,
+            "internet_outages": 0,
+            "availability": 100.0,
+            "uptime_s": 0.0,
             "session_s": 0.0,
             "last_outage_ts": None,
             "profile": {},
@@ -571,6 +828,9 @@ class DaemonClientMonitor:
         snap["alarm_mode"] = str(self.config.get("alarm_mode", "continuity"))
         snap["audio_enabled"] = bool(self.config.get("audio_enabled", True))
         snap["visual_mode"] = bool(self.config.get("visual_mode", False))
+        snap["daemon_ipc_connecting"] = self._connecting
+        snap["daemon_ipc_connected"] = self.ipc_connected
+        snap["daemon_ipc_error"] = self.ipc_error
         return snap
 
     def _push_config(self) -> None:
@@ -579,6 +839,51 @@ class DaemonClientMonitor:
             ipc_request(self.daemon_port, self.daemon_token, "set_config", {"config": self.config}, timeout_s=1.5)
         except OSError:
             pass
+
+    def _ipc_unavailable_msg(self, detail: str = "") -> str:
+        if detail:
+            return tr(self.language, "daemon_ipc_unavailable_detail", detail=detail)
+        return tr(self.language, "daemon_ipc_unavailable")
+
+    def _rpc(self, method: str, *args: Any, default: Any = None, **kwargs: Any) -> Any:
+        self._last_rpc_error = ""
+        try:
+            resp = ipc_request(
+                self.daemon_port,
+                self.daemon_token,
+                "rpc",
+                {"method": method, "args": list(args), "kwargs": kwargs},
+                timeout_s=5.0,
+            )
+            if not resp.get("ok"):
+                err_str = str(resp.get("error") or "rpc_failed")
+                self._last_rpc_error = err_str
+                _log_daemon_error(
+                    self._data_dir,
+                    f"client_rpc:{method}",
+                    f"host=127.0.0.1 port={self.daemon_port} error={err_str}",
+                )
+                return default
+            if isinstance(resp.get("state"), dict):
+                self._last_snap = snapshot_from_json_dict(resp["state"])
+            if isinstance(resp.get("config"), dict):
+                self.config = resp["config"]
+            self.ipc_connected = True
+            self.ipc_error = ""
+            self.ipc_reconnect_attempts = 0
+            return resp.get("result")
+        except (OSError, ValueError, RuntimeError) as exc:
+            err_str = str(exc)
+            self._last_rpc_error = err_str
+            self.ipc_connected = False
+            self.ipc_error = err_str
+            self.ipc_reconnect_attempts += 1
+            _log_daemon_error(
+                self._data_dir,
+                f"client_rpc:{method}",
+                f"host=127.0.0.1 port={self.daemon_port} error={err_str}",
+            )
+            return default
 
     def toggle_alarm_mode(self) -> str:
         new_mode = "events" if self.config.get("alarm_mode", "continuity") == "continuity" else "continuity"
@@ -612,24 +917,235 @@ class DaemonClientMonitor:
 
     def set_vpn_mode(self, enabled: bool, use_temp_default: bool = False) -> None:
         self.config["vpn_mode"] = bool(enabled)
-        self._push_config()
+        self._rpc("set_vpn_mode", bool(enabled), bool(use_temp_default))
 
     def get_execution_mode(self) -> str:
         return str(self.config.get("execution_mode", "client"))
 
-    def set_execution_mode(self, mode: str) -> str:
+    def set_execution_mode(self, mode: str) -> None:
         self.config["execution_mode"] = mode
-        self._push_config()
-        return mode
+        self._rpc("set_execution_mode", mode)
 
-    def get_server_status_counts(self) -> tuple[int, int, int]:
-        return (0, 0, 0)
+    def list_available_interfaces(self) -> list[Any]:
+        return discover_network_interfaces()
+
+    def add_site(
+        self,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+        mute_when_internet_down: bool = True,
+        interfaces: list[str] | None = None,
+    ) -> tuple[bool, str]:
+        res = self._rpc(
+            "add_site",
+            host,
+            port,
+            name=name,
+            method=method,
+            mute_when_internet_down=mute_when_internet_down,
+            interfaces=interfaces,
+            default=None,
+        )
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def update_site(
+        self,
+        index: int,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+        mute_when_internet_down: bool = True,
+        interfaces: list[str] | None = None,
+    ) -> tuple[bool, str]:
+        res = self._rpc(
+            "update_site",
+            index,
+            host,
+            port,
+            name=name,
+            method=method,
+            mute_when_internet_down=mute_when_internet_down,
+            interfaces=interfaces,
+            default=None,
+        )
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def remove_site(self, index: int) -> tuple[bool, str]:
+        res = self._rpc("remove_site", index, default=None)
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def add_reference(
+        self,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+        interfaces: list[str] | None = None,
+    ) -> tuple[bool, str]:
+        res = self._rpc(
+            "add_reference",
+            host,
+            port,
+            name=name,
+            method=method,
+            interfaces=interfaces,
+            default=None,
+        )
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def update_reference(
+        self,
+        index: int,
+        host: str,
+        port: int,
+        name: str = "",
+        method: str = "tcp",
+        interfaces: list[str] | None = None,
+    ) -> tuple[bool, str]:
+        res = self._rpc(
+            "update_reference",
+            index,
+            host,
+            port,
+            name=name,
+            method=method,
+            interfaces=interfaces,
+            default=None,
+        )
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def remove_reference(self, index: int) -> tuple[bool, str]:
+        res = self._rpc("remove_reference", index, default=None)
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def update_dns_settings(self, enabled: bool, hostname: str, dns_server: str = "") -> tuple[bool, str]:
+        res = self._rpc("update_dns_settings", enabled, hostname, dns_server=dns_server, default=None)
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def set_interfaces(self, specs: list[str]) -> tuple[bool, str]:
+        res = self._rpc("set_interfaces", specs, default=None)
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def toggle_interface_alert(self, iface_name: str) -> bool:
+        return bool(self._rpc("toggle_interface_alert", iface_name, default=True))
+
+    def reset_to_defaults(self) -> str:
+        res = self._rpc("reset_to_defaults", default="")
+        return str(res or "")
+
+    def get_remote_client_credentials(self) -> tuple[bool, str, int, bool, str]:
+        res = self._rpc("get_remote_client_credentials", default=[False, "", 8787, True, ""])
+        if isinstance(res, (list, tuple)) and len(res) >= 5:
+            return bool(res[0]), str(res[1]), int(res[2]), bool(res[3]), str(res[4])
+        return (False, "", 8787, True, "")
+
+    def configure_remote_client(
+        self,
+        host: str,
+        port: int,
+        use_auth: bool,
+        raw_token: str = "",
+        name: str = "",
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        res = self._rpc(
+            "configure_remote_client",
+            host,
+            port,
+            use_auth,
+            raw_token=raw_token,
+            name=name,
+            default=None,
+        )
+        if isinstance(res, (list, tuple)) and len(res) >= 3:
+            snap = snapshot_from_json_dict(res[2]) if isinstance(res[2], dict) else None
+            return bool(res[0]), str(res[1]), snap
+        return (False, self._ipc_unavailable_msg(self._last_rpc_error), None)
+
+    def disconnect_remote_client(self, host: str = "", port: int = 0) -> str:
+        return str(self._rpc("disconnect_remote_client", host=host, port=port, default="") or "")
 
     def list_remote_clients(self) -> list[tuple[str, int, bool, str]]:
-        return []
+        res = self._rpc("list_remote_clients", default=[])
+        if not isinstance(res, list):
+            return []
+        out: list[tuple[str, int, bool, str]] = []
+        for item in res:
+            if isinstance(item, (list, tuple)) and len(item) >= 4:
+                out.append((str(item[0]), int(item[1]), bool(item[2]), str(item[3])))
+        return out
 
     def get_remote_client_name(self, host: str, port: int) -> str:
-        return ""
+        return str(self._rpc("get_remote_client_name", host, port, default="") or "")
+
+    def list_remote_servers(self) -> list[dict[str, Any]]:
+        res = self._rpc("list_remote_servers", default=[])
+        return [dict(item) for item in res if isinstance(item, dict)] if isinstance(res, list) else []
+
+    def add_and_start_remote_server(
+        self,
+        ip: str,
+        port: int,
+        use_auth: bool,
+        raw_token: str = "",
+        name: str = "",
+    ) -> tuple[bool, str, str]:
+        res = self._rpc(
+            "add_and_start_remote_server",
+            ip,
+            port,
+            use_auth,
+            raw_token=raw_token,
+            name=name,
+            default=None,
+        )
+        if isinstance(res, (list, tuple)) and len(res) >= 3:
+            return bool(res[0]), str(res[1]), str(res[2])
+        return (False, self._ipc_unavailable_msg(self._last_rpc_error), "")
+
+    def edit_remote_server_by_id(
+        self,
+        old_id: str,
+        ip: str,
+        port: int,
+        use_auth: bool,
+        raw_token: str = "",
+        name: str = "",
+    ) -> tuple[bool, str, str]:
+        res = self._rpc(
+            "edit_remote_server_by_id",
+            old_id,
+            ip,
+            port,
+            use_auth,
+            raw_token=raw_token,
+            name=name,
+            default=None,
+        )
+        if isinstance(res, (list, tuple)) and len(res) >= 3:
+            return bool(res[0]), str(res[1]), str(res[2])
+        return (False, self._ipc_unavailable_msg(self._last_rpc_error), "")
+
+    def start_remote_server_by_id(self, server_id: str) -> tuple[bool, str]:
+        res = self._rpc("start_remote_server_by_id", server_id, default=None)
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def stop_remote_server_by_id(self, server_id: str) -> str:
+        return str(self._rpc("stop_remote_server_by_id", server_id, default="") or "")
+
+    def remove_remote_server_by_id(self, server_id: str) -> tuple[bool, str]:
+        res = self._rpc("remove_remote_server_by_id", server_id, default=None)
+        return (bool(res[0]), str(res[1])) if isinstance(res, (list, tuple)) and len(res) >= 2 else (False, self._ipc_unavailable_msg(self._last_rpc_error))
+
+    def get_server_status_counts(self) -> tuple[int, int, int]:
+        if not self.ipc_connected:
+            return (0, 0, 0)
+        res = self._rpc("get_server_status_counts", default=[0, 0, 0])
+        if isinstance(res, (list, tuple)) and len(res) >= 3:
+            return int(res[0]), int(res[1]), int(res[2])
+        return (0, 0, 0)
 
     def stop_remote_server(self) -> str:
-        return ""
+        return str(self._rpc("stop_remote_server", default="") or "")

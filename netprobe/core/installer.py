@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -387,7 +390,8 @@ def backup_existing_installation(
     """Move only previous program/binary/venv files to releases/v{old}, preserving data/, logs/, config.json."""
     releases_root = install_dir / "releases"
     releases_root.mkdir(parents=True, exist_ok=True)
-    tag = f"v{old_version or 'unknown'}"
+    safe_ver = re.sub(r"[^A-Za-z0-9._-]", "_", old_version or "unknown").strip("._") or "unknown"
+    tag = f"v{safe_ver}"
     backup_dir = releases_root / tag
     if backup_dir.exists():
         backup_dir = releases_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
@@ -460,6 +464,147 @@ def _write_launchers(
     return launcher
 
 
+def _force_kill_pid(pid: int) -> bool:
+    """Forcefully terminate a process by PID, never killing self or parent."""
+    if pid <= 0 or pid in (os.getpid(), os.getppid()):
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_TERMINATE = 0x0001
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
+        if handle:
+            try:
+                if ctypes.windll.kernel32.TerminateProcess(handle, 1):
+                    return True
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        try:
+            res = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    try:
+        os.kill(pid, signal.SIGTERM)
+        time.sleep(0.2)
+        os.kill(pid, 0)
+        os.kill(pid, signal.SIGKILL)
+        return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
+def _find_active_install_pids(install_dir: Path) -> list[int]:
+    """Return PIDs of any running Netprobe client/daemon processes inside install_dir."""
+    inst_norm = str(install_dir.resolve()).lower()
+    self_pids = {os.getpid(), os.getppid()}
+    found: list[int] = []
+    if os.name == "nt":
+        try:
+            ps_script = (
+                "Get-CimInstance Win32_Process | "
+                "Select-Object ProcessId,ExecutablePath,CommandLine | "
+                "ConvertTo-Json -Compress"
+            )
+            raw = subprocess.check_output(
+                ["powershell.exe", "-NoProfile", "-Command", ps_script],
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+            )
+            text = raw.decode("utf-8", errors="replace").strip()
+            if text:
+                rows = json.loads(text)
+                if isinstance(rows, dict):
+                    rows = [rows]
+                for row in rows if isinstance(rows, list) else []:
+                    pid = int(row.get("ProcessId") or 0)
+                    if pid <= 0 or pid in self_pids:
+                        continue
+                    exe = str(row.get("ExecutablePath") or "").lower()
+                    cmd = str(row.get("CommandLine") or "").lower()
+                    if inst_norm in exe or inst_norm in cmd:
+                        found.append(pid)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    else:
+        try:
+            raw = subprocess.check_output(["ps", "-eo", "pid=,args="], stderr=subprocess.DEVNULL, timeout=3.0)
+            for line in raw.decode("utf-8", errors="replace").splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) < 2 or not parts[0].isdigit():
+                    continue
+                pid = int(parts[0])
+                if pid <= 0 or pid in self_pids:
+                    continue
+                if inst_norm in parts[1].lower():
+                    found.append(pid)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    return found
+
+
+def _terminate_active_netprobe_processes(install_dir: Path, source_dir: Path | None = None) -> list[int]:
+    """Always check for and kill any running Netprobe daemon or client processes before install."""
+    killed: list[int] = []
+    data_dirs = [install_dir / "data"]
+    if source_dir is not None and source_dir.resolve() != install_dir.resolve():
+        data_dirs.append(source_dir.resolve() / "data")
+
+    try:
+        from netprobe.core.daemon import (
+            cleanup_stale_daemon_files,
+            ipc_request,
+            is_pid_alive,
+            read_daemon_state,
+            remove_daemon_files,
+        )
+
+        for ddir in data_dirs:
+            pid_file = ddir / "netprobe.pid"
+            file_pid = 0
+            if pid_file.is_file():
+                try:
+                    file_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                except (OSError, ValueError):
+                    file_pid = 0
+            state = read_daemon_state(ddir)
+            if state is not None and file_pid <= 0:
+                file_pid = int(state.get("pid", 0))
+
+            running = cleanup_stale_daemon_files(ddir)
+            if running is not None:
+                try:
+                    ipc_request(int(running["port"]), str(running["token"]), "stop_daemon", timeout_s=1.5)
+                except (OSError, ValueError):
+                    pass
+                rpid = int(running.get("pid", 0))
+                deadline = time.monotonic() + 1.5
+                while rpid > 0 and is_pid_alive(rpid) and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if rpid > 0 and is_pid_alive(rpid) and _force_kill_pid(rpid):
+                    killed.append(rpid)
+            elif file_pid > 0 and is_pid_alive(file_pid):
+                if _force_kill_pid(file_pid):
+                    killed.append(file_pid)
+            remove_daemon_files(ddir)
+    except Exception:
+        pass
+
+    for pid in _find_active_install_pids(install_dir):
+        if pid not in killed and _force_kill_pid(pid):
+            killed.append(pid)
+
+    return killed
+
+
 def install_netprobe(
     *,
     source_dir: Path | None = None,
@@ -472,11 +617,14 @@ def install_netprobe(
     """Copy Netprobe to user-space install_dir, backing up any prior install to releases/v{old}."""
     src = (source_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir(home=home)).resolve()
+    if src == inst:
+        raise ValueError("Cannot install Netprobe from its own active installation directory.")
     bdir = get_bin_dir(inst, home=home)
     is_frozen = bool(getattr(sys, "frozen", False))
 
     backup_dir: Path | None = None
     old_ver = ""
+    killed_pids = _terminate_active_netprobe_processes(inst, src)
     if has_existing_installation(inst):
         old_ver = read_installed_version(inst) or "unknown"
         backup_dir = backup_existing_installation(inst, old_ver, now_fn=now_fn)
@@ -511,6 +659,7 @@ def install_netprobe(
         "old_version": old_ver,
         "version": VERSION,
         "path_updated": path_updated,
+        "killed_pids": killed_pids,
     }
 
 

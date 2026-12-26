@@ -325,8 +325,18 @@ def test_textual_host_form_strict_space_vs_enter(tmp_path: Path) -> None:
             await pilot.pause()
             assert isinstance(app.screen, HostFormModal)
 
-            # Pressing Enter while focused on Interfaces button SAVES the form immediately
+            # Pressing Enter while focused on Interfaces button opens ActiveInterfacesModal (does NOT save prematurely)
             app.screen.query_one("#btn-ifaces").focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, ActiveInterfacesModal)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+
+            # Focusing Save button and pressing Enter saves the form
+            app.screen.query_one("#btn-save").focus()
             await pilot.pause()
             await pilot.press("enter")
             await pilot.pause()
@@ -428,7 +438,7 @@ def test_textual_vpn_selected_down_matches_v1_3_alert_and_visual_banner(tmp_path
             assert "[FAIL]" in card_buf.getvalue()
             assert "[VPN]" not in diag_txt
             assert app.query_one("#shell-header").has_class("alert-down")
-            assert "CAÍDA DE RED" in str(app.query_one("#header-alert-text").render())
+            assert "CAÍDA DE RED: 2/2 INTERFACES CAÍDAS (Ethernet 2, Wi-Fi)" in str(app.query_one("#header-alert-text").render())
             assert ("INTERNET_DOWN", False) in audio.events
 
             # No double '))' in chart title
@@ -605,7 +615,7 @@ def test_textual_service_down_amber_banner_vs_network_down_red_banner(tmp_path: 
             alert_txt = str(app.query_one("#header-alert-text").render())
             assert hdr.has_class("alert-service-down")
             assert not hdr.has_class("alert-down")
-            assert "SERVICIO CAÍDO" in alert_txt
+            assert "CAÍDA DE SERVICIO: Example" in alert_txt
             assert "Example (123.com:443)" in alert_txt
             assert hdr.region.height == 4
 
@@ -631,7 +641,7 @@ def test_textual_full_i18n_switching_and_ctrl_c_quit_toast(tmp_path: Path) -> No
         app.notify = _cap_notify  # type: ignore[method-assign]
         async with app.run_test(size=(120, 32)) as pilot:
             await pilot.pause()
-            assert "CAÍDA DE RED" in str(app.query_one("#header-alert-text").render())
+            assert "CAÍDA DE INTERFAZ:" in str(app.query_one("#header-alert-text").render())
             assert "Destinos" in str(app.query_one("#hk-t").render())
 
             # Ctrl+C triggers Spanish quit toast
@@ -644,7 +654,7 @@ def test_textual_full_i18n_switching_and_ctrl_c_quit_toast(tmp_path: Path) -> No
             await pilot.click("#hk-l")
             await pilot.pause()
             assert mon.language == "en"
-            assert "NETWORK OUTAGE" in str(app.query_one("#header-alert-text").render())
+            assert "INTERFACE DOWN:" in str(app.query_one("#header-alert-text").render())
             assert "Targets" in str(app.query_one("#hk-t").render())
 
             # Ctrl+C now triggers English quit toast
@@ -979,7 +989,11 @@ def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> 
             app.screen.query_one("#inp-cli-port").value = str(srv_port)
             app.screen.query_one("#inp-cli-token").value = "bad-token"
             await pilot.click("#btn-cli-conn")
-            await pilot.pause()
+            for _ in range(15):
+                await pilot.pause()
+                if isinstance(app.screen, ClientConnectModal):
+                    break
+                await asyncio.sleep(0.05)
             assert isinstance(app.screen, ClientConnectModal)
             assert app.screen.query_one("#cli-error").display is True
 
@@ -992,8 +1006,12 @@ def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> 
             await pilot.pause()
             assert app.screen.focused is not None and app.screen.focused.id == "btn-cli-conn"
             await pilot.press("enter")
-            await pilot.pause()
-            assert not isinstance(app.screen, ClientConnectModal), f"err={app.screen.query_one('#cli-error').content!r} port={srv_port}"
+            for _ in range(15):
+                await pilot.pause()
+                if not isinstance(app.screen, ClientConnectModal):
+                    break
+                await asyncio.sleep(0.05)
+            assert not isinstance(app.screen, ClientConnectModal)
             assert app._view_remote is True
 
             buf = io.StringIO()
@@ -1022,7 +1040,11 @@ def test_textual_client_connect_and_local_remote_view_toggle(tmp_path: Path) -> 
             await pilot.press("enter")
             await pilot.pause()
             await pilot.press("enter")
-            await pilot.pause()
+            for _ in range(15):
+                await pilot.pause()
+                if app._view_remote:
+                    break
+                await asyncio.sleep(0.05)
             assert app._view_remote is True
 
     try:
@@ -2035,5 +2057,1051 @@ def test_tui_background_and_daemon_quit_modals(tmp_path: Path) -> None:
             await pilot.press("escape")
             await pilot.pause()
             assert not isinstance(app.screen, DaemonQuitModal)
+
+    asyncio.run(_run())
+
+
+def test_footer_strict_3row_columns_and_aligned_info_icons(tmp_path: Path) -> None:
+    from collections import defaultdict
+    from textual.widgets import Button
+
+    async def _run() -> None:
+        mon, _ = _make_monitor(tmp_path / "footer_align", config_overrides={"language": "es"})
+        app = NetprobeApp(mon, auto_start_worker=False)
+        app._is_portable = True
+        app._is_daemon_client = False
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            for lang in ("es", "en"):
+                if mon.language != lang:
+                    await pilot.click("#hk-l")
+                    await pilot.pause()
+
+                num_cols, rows_per_col, _ = app._hotkey_layout(lang, 130)
+                defs = app._visible_hotkeys()
+                assert len(defs) == 13
+                assert num_cols == 5 and rows_per_col == 3
+
+                # Group visible buttons by their column X coordinate
+                cols_by_x: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
+                for act, _kt, _kn, _tk in defs:
+                    btn = app.query_one(f"#hk-{act}", Button)
+                    line = "".join(s.text for s in btn.render_line(0))
+                    info_pos = line.find("ⓘ")
+                    cols_by_x[btn.region.x].append((btn.region.y, info_pos, line))
+
+                ordered_cols = [cols_by_x[x] for x in sorted(cols_by_x)]
+                assert [len(c) for c in ordered_cols] == [3, 3, 3, 3, 1]
+
+                # Every ⓘ icon in the same column must share the exact same X offset
+                for col_items in ordered_cols:
+                    info_xs = {pos for _y, pos, _ln in col_items if pos >= 0}
+                    assert len(info_xs) <= 1, f"Zigzag ⓘ in {lang}: {col_items}"
+
+                q_btn = app.query_one("#hk-q", Button)
+                q_line = "".join(s.text for s in q_btn.render_line(0))
+                expected_q = "Salir" if lang == "es" else "Quit"
+                assert expected_q in q_line
+
+            # Installed mode (12 items): strict 3 · 3 · 3 · 3
+            app._is_portable = False
+            app._apply_responsive_classes(130)
+            app._update_labels_for_lang("es", width=130)
+            await pilot.pause()
+            defs_inst = app._visible_hotkeys()
+            assert len(defs_inst) == 12
+            num_cols_i, rows_i, _ = app._hotkey_layout("es", 130)
+            assert num_cols_i == 4 and rows_i == 3
+
+    asyncio.run(_run())
+
+
+def test_transparent_main_view_and_adaptive_dark_light_themes(tmp_path: Path, monkeypatch) -> None:
+    from rich.color import ColorType
+    from netprobe.tui.modals import CreditsModal
+    from netprobe.tui.theme import detect_terminal_polarity, theme_color
+
+    # 1. Terminal polarity detection (COLORFGBG + safe dark fallback)
+    monkeypatch.delenv("NETPROBE_THEME", raising=False)
+    monkeypatch.delenv("TERM_BACKGROUND", raising=False)
+    monkeypatch.delenv("COLORFGBG", raising=False)
+    assert detect_terminal_polarity() == "dark"
+    monkeypatch.setenv("COLORFGBG", "0;15")
+    assert detect_terminal_polarity() == "light"
+    monkeypatch.setenv("COLORFGBG", "15;0")
+    assert detect_terminal_polarity() == "dark"
+
+    async def _run() -> None:
+        # Start in auto mode with light terminal (COLORFGBG=0;15)
+        monkeypatch.setenv("COLORFGBG", "0;15")
+        mon, _ = _make_monitor(tmp_path / "theme_test", config_overrides={"language": "es"})
+        mon.run_cycle()
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            assert app.theme == "netprobe-light"
+            assert theme_color("text") == "#1f2328"
+            assert theme_color("accent") == "#0969da"
+            assert theme_color("ok") == "#1a7f37"
+            assert theme_color("err") == "#cf222e"
+
+            # Main Screen uses ansi_default and containers use transparent background
+            assert app.screen.styles.background.rich_color.type == ColorType.DEFAULT
+            for sel in ("#app-shell", "#shell-header", "#diag-bar", "#bottom-dock"):
+                assert app.query_one(sel).styles.background.a == 0
+
+            # Modals keep solid contrasted background in light mode (#ffffff)
+            await pilot.click("#hk-c")
+            await pilot.pause()
+            assert isinstance(app.screen, CreditsModal)
+            modal_bg = app.screen.query_one(".modal-box").styles.background
+            assert modal_bg.a == 1.0 and modal_bg.hex == "#FFFFFF"
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # Ctrl+T toggles to netprobe-dark with dark solid modal background (#181818)
+            await pilot.press("ctrl+t")
+            await pilot.pause()
+            assert app.theme == "netprobe-dark"
+            assert theme_color("text") == "#e6edf3"
+            assert theme_color("accent") == "#569cd6"
+            await pilot.click("#hk-c")
+            await pilot.pause()
+            assert isinstance(app.screen, CreditsModal)
+            dark_modal_bg = app.screen.query_one(".modal-box").styles.background
+            assert dark_modal_bg.a == 1.0 and dark_modal_bg.hex == "#181818"
+            await pilot.press("escape")
+            await pilot.pause()
+
+    asyncio.run(_run())
+
+
+def test_daemon_attached_tui_live_updates_and_disconnect_indicator(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+    from netprobe.core.daemon import DaemonClientMonitor, NetprobeDaemon
+    from netprobe.core.logging_csv import OutageLogger, load_config, save_config
+
+    cfg_path = tmp_path / "data" / "config.json"
+    cfg, _ = load_config(cfg_path)
+    cfg["language"] = "es"
+    cfg["interval_s"] = 0.5
+    save_config(cfg_path, cfg)
+    logger = OutageLogger(tmp_path / "data" / "logs" / "outages.csv")
+    logger.initialize()
+    mon = ContinuityMonitor(
+        cfg,
+        cfg_path,
+        logger,
+        AudioEngine(check_on_init=False),
+        checker_fn=lambda h, p, m, t, iface=None: CheckResult("OPEN", 12.0, ""),
+        discover_fn=lambda: [NetworkInterface(name="default", ipv4="127.0.0.1", gateway="", connected=True)],
+    )
+    daemon = NetprobeDaemon(mon, tmp_path / "data")
+    daemon.start()
+
+    async def _run() -> None:
+        proxy = DaemonClientMonitor(
+            daemon.port,
+            daemon.token,
+            cfg_path,
+            logger,
+            AudioEngine(check_on_init=False),
+        )
+        app = NetprobeApp(proxy, auto_start_worker=True)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            t0 = float(app._snap.get("uptime_s", 0.0))
+            await asyncio.sleep(1.5)
+            await pilot.pause()
+            t1 = float(app._snap.get("uptime_s", 0.0))
+            assert t1 > t0, f"Daemon-attached TUI froze: t0={t0}, t1={t1}"
+
+            # Simulate IPC loss -> discreet disconnect indicator appears and error is logged
+            daemon.stop()
+            deadline = time.monotonic() + 4.0
+            while proxy.ipc_connected and time.monotonic() < deadline:
+                await asyncio.sleep(0.2)
+            await pilot.pause()
+            assert proxy.ipc_connected is False
+            buf = io.StringIO()
+            Console(file=buf, width=120, force_terminal=False).print(app._build_diag_bar())
+            assert "DESCONECTADO DEL DAEMON" in buf.getvalue()
+            assert (tmp_path / "data" / "logs" / "daemon.log").is_file()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        daemon.stop()
+
+
+def test_session_timer_updates_every_second_between_snapshots(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+
+    mon, _ = _make_monitor(tmp_path / "session_tick", config_overrides={"language": "es"})
+    mon.run_cycle()
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            app._snap["uptime_s"] = 10.0
+            app._snap_received_at = time.monotonic() - 1.2
+            app._tick_clock()
+            buf = io.StringIO()
+            Console(file=buf, width=120, force_terminal=False).print(app._build_diag_bar())
+            assert "Sesión: 11 s" in buf.getvalue()
+
+    asyncio.run(_run())
+
+
+def test_cli_all_flags_smoke_no_unbound_or_crash(tmp_path: Path, monkeypatch, capsys) -> None:
+    import pytest
+    import netprobe.cli as cli_mod
+
+    data_dir = tmp_path / "data"
+    cfg_path = data_dir / "config.json"
+    log_path = data_dir / "logs" / "outages.csv"
+    monkeypatch.setattr(cli_mod, "get_base_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli_mod, "get_data_dir", lambda _b=None: data_dir)
+    monkeypatch.setattr(cli_mod, "migrate_legacy_runtime_data", lambda _b, _d: [])
+
+    # 1. --help and --version
+    for flag in ("--help", "--version"):
+        with pytest.raises(SystemExit) as exc:
+            cli_mod.main([flag])
+        assert exc.value.code == 0
+
+    # 2. --install-status / --status
+    assert cli_mod.main(["--install-status"]) == 0
+    assert cli_mod.main(["--status"]) == 0
+
+    # 3. --install (installed=True replace confirm, cancel, EOFError, and fresh install)
+    monkeypatch.setattr(
+        cli_mod,
+        "get_install_status",
+        lambda base_dir=None: {
+            "mode": "portable",
+            "current_version": "1.7.0",
+            "installed": True,
+            "installed_version": "1.6.0",
+            "install_dir": str(tmp_path / "inst"),
+            "bin_dir": str(tmp_path / "inst" / "bin"),
+            "path_registered": False,
+            "data_dir": str(data_dir),
+        },
+    )
+    monkeypatch.setattr(cli_mod, "install_netprobe", lambda source_dir=None: {"install_dir": str(tmp_path / "inst")})
+    monkeypatch.setattr("builtins.input", lambda _p="": "n")
+    assert cli_mod.main(["--install", "--lang", "es"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _p="": (_ for _ in ()).throw(EOFError()))
+    assert cli_mod.main(["--install", "--lang", "en"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _p="": "s")
+    assert cli_mod.main(["--install", "--lang", "es"]) == 0
+
+    # 4. --uninstall (cancel, EOFError, confirm, error -> 1)
+    monkeypatch.setattr(cli_mod, "uninstall_netprobe", lambda: {"data_dir": str(data_dir)})
+    monkeypatch.setattr("builtins.input", lambda _p="": "n")
+    assert cli_mod.main(["--uninstall", "--lang", "es"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _p="": (_ for _ in ()).throw(EOFError()))
+    assert cli_mod.main(["--uninstall", "--lang", "en"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _p="": "y")
+    assert cli_mod.main(["--uninstall", "--lang", "en"]) == 0
+    monkeypatch.setattr(cli_mod, "uninstall_netprobe", lambda: (_ for _ in ()).throw(PermissionError("locked")))
+    assert cli_mod.main(["--uninstall", "--lang", "es"]) == 1
+
+    # 5. --reset (cancel, EOFError, confirm)
+    monkeypatch.setattr("builtins.input", lambda _p="": "n")
+    assert cli_mod.main(["--reset", "--config", str(cfg_path), "--lang", "es"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _p="": (_ for _ in ()).throw(EOFError()))
+    assert cli_mod.main(["--reset", "--config", str(cfg_path), "--lang", "en"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _p="": "s")
+    assert cli_mod.main(["--reset", "--config", str(cfg_path), "--lang", "es"]) == 0
+
+    # 6. --stop-daemon, --attach, --attach-alert when daemon is not running -> clean exit 1
+    assert cli_mod.main(["--stop-daemon", "--lang", "es"]) == 1
+    assert cli_mod.main(["--attach", "--config", str(cfg_path), "--log", str(log_path), "--lang", "es"]) == 1
+    assert cli_mod.main(["--attach-alert", "--config", str(cfg_path), "--log", str(log_path), "--lang", "en"]) == 1
+
+    # 7. --stop-daemon when IPC fails mid-call -> clean exit 1
+    monkeypatch.setattr(cli_mod, "cleanup_stale_daemon_files", lambda _d: {"port": 65000, "token": "t"})
+    monkeypatch.setattr(cli_mod, "ipc_request", lambda *a, **kw: (_ for _ in ()).throw(ConnectionRefusedError()))
+    assert cli_mod.main(["--stop-daemon", "--lang", "es"]) == 1
+    # --daemon when already running -> clean exit 0
+    assert cli_mod.main(["--daemon", "--config", str(cfg_path), "--log", str(log_path)]) == 0
+
+    # 8. --list-interfaces, --audit, --decompile, --emit-version-info, --once
+    assert cli_mod.main(["--list-interfaces", "--lang", "es"]) == 0
+    assert cli_mod.main(["--audit"]) == 0
+    assert cli_mod.main(["--decompile", str(tmp_path / "decomp")]) == 0
+    assert cli_mod.main(["--emit-version-info", str(tmp_path / "ver.rc")]) == 0
+    monkeypatch.setattr(cli_mod, "cleanup_stale_daemon_files", lambda _d: None)
+    assert cli_mod.main(["--once", "--config", str(cfg_path), "--log", str(log_path), "--lang", "es"]) == 0
+    capsys.readouterr()
+
+
+def test_daemon_client_monitor_full_parity_and_security_hardening(tmp_path: Path) -> None:
+    import ast
+    import inspect
+    import textwrap
+    import pytest
+    from netprobe.core.daemon import DaemonClientMonitor, NetprobeDaemon, ipc_request
+    from netprobe.core.installer import backup_existing_installation, install_netprobe
+    from netprobe.core.logging_csv import OutageLogger, load_config, save_config
+    from netprobe.core.remote import lookup_arp_mac
+    from netprobe.tui.modals import ClientConnectModal
+
+    # 1. AST parity check: every ContinuityMonitor attribute used in netprobe/tui/*.py exists on DaemonClientMonitor
+    tui_root = Path(__file__).resolve().parent.parent / "netprobe" / "tui"
+    used: set[str] = set()
+    for p in tui_root.glob("*.py"):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                if isinstance(node.value, ast.Name) and node.value.id in ("monitor", "mon"):
+                    used.add(node.attr)
+                elif isinstance(node.value, ast.Attribute) and node.value.attr == "monitor":
+                    used.add(node.attr)
+
+    def _init_attrs(cls: type) -> set[str]:
+        src = textwrap.dedent(inspect.getsource(cls.__init__))
+        t = ast.parse(src)
+        return {
+            n.attr
+            for n in ast.walk(t)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"
+        }
+
+    cm_all = set(dir(ContinuityMonitor)) | _init_attrs(ContinuityMonitor)
+    dcm_all = set(dir(DaemonClientMonitor)) | _init_attrs(DaemonClientMonitor)
+    missing = sorted(a for a in used if a in cm_all and a not in dcm_all)
+    assert not missing, f"Missing on DaemonClientMonitor: {missing}"
+
+    # 2. Security checks: ARP injection, self-install guard, backup path traversal
+    assert lookup_arp_mac("-a") == "—"
+
+    inst_dir = tmp_path / "inst"
+    (inst_dir / "data").mkdir(parents=True, exist_ok=True)
+    (inst_dir / "marker.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError):
+        install_netprobe(source_dir=inst_dir, install_dir=inst_dir, create_venv=False, modify_path=False)
+    assert (inst_dir / "marker.txt").is_file()
+
+    bkp = backup_existing_installation(inst_dir, "../../evil")
+    assert bkp.resolve().parent == (inst_dir / "releases").resolve()
+    assert (bkp / "marker.txt").is_file()
+
+    # 3. Live DaemonClientMonitor TUI test: pressing 'r' falls back to 'k' -> ClientConnectModal + set_config normalization
+    data_dir = tmp_path / "data"
+    cfg_path = data_dir / "config.json"
+    cfg, _ = load_config(cfg_path)
+    cfg["language"] = "es"
+    cfg["execution_mode"] = "client"
+    cfg["remote_clients"] = []
+    cfg["remote_client"] = {"enabled": False, "host": "", "port": 8787, "name": "", "use_auth": True, "token_enc": ""}
+    save_config(cfg_path, cfg)
+    logger = OutageLogger(data_dir / "logs" / "outages.csv")
+    logger.initialize()
+    mon = ContinuityMonitor(
+        cfg,
+        cfg_path,
+        logger,
+        AudioEngine(check_on_init=False),
+        checker_fn=lambda h, p, m, t, iface=None: CheckResult("OPEN", 10.0, ""),
+        discover_fn=lambda: [NetworkInterface(name="default", ipv4="127.0.0.1", gateway="", connected=True)],
+    )
+    daemon = NetprobeDaemon(mon, data_dir)
+    daemon.start()
+    try:
+        # Malformed/partial set_config normalizes via load_config without losing required defaults
+        resp_cfg = ipc_request(daemon.port, daemon.token, "set_config", {"config": {"language": "es"}})
+        assert resp_cfg.get("ok") is True
+        assert "interval_s" in mon.config
+        assert "internet_references" in mon.config and len(mon.config["internet_references"]) >= 1
+
+        # Disallowed RPC method is rejected
+        resp_bad = ipc_request(daemon.port, daemon.token, "rpc", {"method": "__init__", "args": [], "kwargs": {}})
+        assert resp_bad.get("ok") is False
+
+        proxy = DaemonClientMonitor(daemon.port, daemon.token, cfg_path, logger, AudioEngine(check_on_init=False))
+
+        async def _run() -> None:
+            app = NetprobeApp(proxy, auto_start_worker=False)
+            async with app.run_test(size=(120, 34)) as pilot:
+                await pilot.pause()
+                await pilot.press("r")
+                await pilot.pause()
+                assert isinstance(app.screen, ClientConnectModal)
+                await pilot.press("escape")
+                await pilot.pause()
+                assert not isinstance(app.screen, ClientConnectModal)
+
+        asyncio.run(_run())
+    finally:
+        daemon.stop()
+
+
+def test_daemon_rpc_start_server_and_localized_ipc_unavailable(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import socket
+    import netprobe.core.daemon as daemon_mod
+    from netprobe.core.daemon import DaemonClientMonitor, NetprobeDaemon, cleanup_stale_daemon_files, write_daemon_files
+    from netprobe.core.logging_csv import OutageLogger, load_config, save_config
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = int(s.getsockname()[1])
+
+    data_dir = tmp_path / "data"
+    cfg_path = data_dir / "config.json"
+    cfg, _ = load_config(cfg_path)
+    cfg["language"] = "es"
+    save_config(cfg_path, cfg)
+    logger = OutageLogger(data_dir / "logs" / "outages.csv")
+    logger.initialize()
+    mon = ContinuityMonitor(
+        cfg,
+        cfg_path,
+        logger,
+        AudioEngine(check_on_init=False),
+        checker_fn=lambda h, p, m, t, iface=None: CheckResult("OPEN", 10.0, ""),
+        discover_fn=lambda: [NetworkInterface(name="default", ipv4="127.0.0.1", gateway="", connected=True)],
+    )
+    daemon = NetprobeDaemon(mon, data_dir)
+    daemon.start()
+    try:
+        # 1. Start HTTP/JSON server via DaemonClientMonitor RPC while attached
+        proxy = DaemonClientMonitor(daemon.port, daemon.token, cfg_path, logger, AudioEngine(check_on_init=False))
+        proxy.language = "es"
+        ok, msg, tok = proxy.add_and_start_remote_server("127.0.0.1", free_port, True, "", name="Loopback")
+        assert ok is True and tok and msg
+        assert len(mon.remote_manager.running_servers()) == 1
+
+        # 2. Stop daemon to simulate IPC failure -> localized ES & EN errors + port= in daemon.log
+        daemon.stop()
+        ok_es, msg_es, _ = proxy.add_and_start_remote_server("127.0.0.1", free_port, True, "", name="Loopback")
+        assert ok_es is False
+        assert "No hay conexión con el servicio en segundo plano (IPC no disponible)" in msg_es
+        proxy.language = "en"
+        ok_en, msg_en, _ = proxy.add_and_start_remote_server("127.0.0.1", free_port, True, "", name="Loopback")
+        assert ok_en is False
+        assert "Cannot connect to background service (IPC unavailable)" in msg_en
+        log_txt = (data_dir / "logs" / "daemon.log").read_text(encoding="utf-8")
+        assert f"port={daemon.port}" in log_txt
+    finally:
+        daemon.stop()
+
+    # 3. cleanup_stale_daemon_files rejects an outdated daemon reporting ipc_protocol=1
+    stale_dir = tmp_path / "stale"
+    write_daemon_files(stale_dir, os.getpid(), 65001, "tok")
+    stopped_cmds: list[str] = []
+
+    def _fake_ipc(port, token, cmd, payload=None, *, timeout_s=2.0):
+        stopped_cmds.append(cmd)
+        if cmd == "ping":
+            return {"ok": True, "version": "1.7.0", "pid": os.getpid(), "ipc_protocol": 1}
+        return {"ok": True}
+
+    monkeypatch.setattr(daemon_mod, "ipc_request", _fake_ipc)
+    monkeypatch.setattr(daemon_mod, "is_pid_alive", lambda _pid: True)
+    # Wait is skipped if process exits after stop_daemon; simulate process exiting on second check
+    alive_seq = iter([True, False])
+    monkeypatch.setattr(daemon_mod, "is_pid_alive", lambda _pid: next(alive_seq, False))
+    assert cleanup_stale_daemon_files(stale_dir) is None
+    assert "ping" in stopped_cmds and "stop_daemon" in stopped_cmds
+
+
+def test_host_form_up_down_nav_and_enter_on_interfaces_vs_save(tmp_path: Path) -> None:
+    from netprobe.tui.modals import ActiveInterfacesModal, HostFormModal
+
+    async def _run() -> None:
+        mon, _ = _make_monitor(
+            tmp_path,
+            config_overrides={
+                "language": "es",
+                "custom_sites": [
+                    {
+                        "name": "API",
+                        "host": "10.0.0.5",
+                        "port": 443,
+                        "method": "tcp",
+                        "mute_when_internet_down": True,
+                        "interfaces": [],
+                    }
+                ],
+            },
+        )
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            # Open Modify target (HostFormModal in edit_service mode)
+            app.push_screen(HostFormModal(mon, mode="edit_service", edit_index=0))
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-host"
+
+            # Enter on Input moves to next field without premature save
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+            assert app.screen.focused is not None and app.screen.focused.id == "inp-port"
+
+            # Traverse down through all fields using ONLY 'down' until #btn-ifaces
+            expected_ids = ["inp-name", "btn-method", "btn-type", "chk-mute", "btn-ifaces"]
+            for eid in expected_ids:
+                await pilot.press("down")
+                await pilot.pause()
+                assert app.screen.focused is not None and app.screen.focused.id == eid
+
+            # Verify 'up' and 'down' return to #btn-ifaces
+            await pilot.press("up")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "chk-mute"
+            await pilot.press("down")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-ifaces"
+
+            # Pressing Enter on #btn-ifaces opens ActiveInterfacesModal instead of saving
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, ActiveInterfacesModal)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, HostFormModal)
+
+            # Move down to #btn-save and press Enter -> now it saves and closes
+            await pilot.press("down")
+            await pilot.pause()
+            assert app.screen.focused is not None and app.screen.focused.id == "btn-save"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert not isinstance(app.screen, HostFormModal)
+
+    asyncio.run(_run())
+
+
+def test_launch_fullscreen_attach_terminal_windows_command_and_fallback(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    import netprobe.core.daemon as daemon_mod
+
+    monkeypatch.setattr(daemon_mod.os, "name", "nt")
+    monkeypatch.setattr(daemon_mod.sys, "frozen", False, raising=False)
+
+    # 1. pythonw.exe resolves to sibling python.exe (never pythonw.exe for interactive TUI)
+    py_dir = tmp_path / "Scripts"
+    py_dir.mkdir(parents=True)
+    py_exe = py_dir / "python.exe"
+    pyw_exe = py_dir / "pythonw.exe"
+    py_exe.write_bytes(b"")
+    pyw_exe.write_bytes(b"")
+    monkeypatch.setattr(daemon_mod.sys, "executable", str(pyw_exe))
+    argv, ps_str = daemon_mod._resolve_console_attach_command(tmp_path)
+    assert "pythonw.exe" not in argv[0].lower()
+    assert argv[0].lower().endswith("python.exe")
+    assert argv[-1] == "--attach-alert"
+    assert "--attach-alert" in ps_str and "pythonw.exe" not in ps_str.lower()
+
+    # 2. Installed bin/netprobe.cmd falls back to cmd.exe /c (never powershell.exe)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    cmd_file = bin_dir / "netprobe.cmd"
+    cmd_file.write_text("@echo off\n", encoding="utf-8")
+    argv2, _ps_str2 = daemon_mod._resolve_console_attach_command(tmp_path)
+    assert argv2 == ["cmd.exe", "/c", str(cmd_file.resolve()), "--attach-alert"]
+
+    # 2b. .venv/Scripts/python.exe takes direct precedence (zero shell wrapper)
+    venv_scripts = tmp_path / ".venv" / "Scripts"
+    venv_scripts.mkdir(parents=True)
+    venv_py = venv_scripts / "python.exe"
+    venv_py.write_bytes(b"")
+    argv2b, _ = daemon_mod._resolve_console_attach_command(tmp_path)
+    assert argv2b == [str(venv_py.resolve()), "-m", "netprobe", "--attach-alert"]
+
+    # 3. wt.exe launch runs directly WITHOUT powershell.exe and logs to daemon.log
+    calls: list[tuple[list[str], dict]] = []
+
+    def _fake_popen(cmd, **kw):
+        calls.append((list(cmd), dict(kw)))
+        return object()
+
+    log_file = tmp_path / "data" / "logs" / "daemon.log"
+    monkeypatch.setattr(daemon_mod.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(daemon_mod.shutil, "which", lambda name: r"C:\Windows\wt.exe" if name == "wt.exe" else None)
+    assert daemon_mod.launch_fullscreen_attach_terminal(base_dir=tmp_path, log_path=log_file) is True
+    assert len(calls) == 1
+    wt_cmd, wt_kw = calls[0]
+    assert "--maximized" in wt_cmd and "-d" in wt_cmd and str(tmp_path.resolve()) in wt_cmd
+    assert "powershell.exe" not in [c.lower() for c in wt_cmd]
+    assert wt_cmd[-1] == "--attach-alert"
+    assert wt_kw.get("cwd") == str(tmp_path.resolve())
+    assert wt_kw.get("stdin") is None and wt_kw.get("stdout") is None and wt_kw.get("stderr") is None
+    assert "alert_launch" in log_file.read_text(encoding="utf-8")
+
+    # 4. Fallback without wt.exe runs directly with CREATE_NEW_CONSOLE + SW_MAXIMIZE (3), no powershell.exe
+    calls.clear()
+    monkeypatch.setattr(daemon_mod.shutil, "which", lambda _name: None)
+    assert daemon_mod.launch_fullscreen_attach_terminal(base_dir=tmp_path, log_path=log_file) is True
+    assert len(calls) == 1
+    fb_cmd, fb_kw = calls[0]
+    assert "powershell.exe" not in [c.lower() for c in fb_cmd]
+    assert fb_cmd[-1] == "--attach-alert"
+    assert fb_kw.get("creationflags") == getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    assert fb_kw.get("stdin") is None and fb_kw.get("stdout") is None and fb_kw.get("stderr") is None
+    if getattr(subprocess, "STARTUPINFO", None) is not None:
+        assert fb_kw["startupinfo"].wShowWindow == 3
+    assert "fallback_cmd" in log_file.read_text(encoding="utf-8")
+
+
+def test_install_always_kills_active_daemon_and_client_processes(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import netprobe.core.installer as inst_mod
+    from netprobe.core.daemon import NetprobeDaemon
+    from netprobe.core.logging_csv import OutageLogger, load_config
+
+    src = tmp_path / "src"
+    inst = tmp_path / "inst"
+    src.mkdir(parents=True)
+    (src / "netprobe").mkdir()
+    (src / "netprobe" / "__init__.py").write_text("", encoding="utf-8")
+
+    # 1. Never self-kill current or parent PID
+    assert inst_mod._force_kill_pid(os.getpid()) is False
+    assert inst_mod._force_kill_pid(os.getppid()) is False
+
+    # 2. Live daemon in inst/data is stopped unconditionally during install_netprobe
+    data_dir = inst / "data"
+    cfg_path = data_dir / "config.json"
+    cfg, _ = load_config(cfg_path)
+    logger = OutageLogger(data_dir / "logs" / "outages.csv")
+    logger.initialize()
+    mon = ContinuityMonitor(
+        cfg,
+        cfg_path,
+        logger,
+        AudioEngine(check_on_init=False),
+        checker_fn=lambda h, p, m, t, iface=None: CheckResult("OPEN", 10.0, ""),
+        discover_fn=lambda: [NetworkInterface(name="default", ipv4="127.0.0.1", gateway="", connected=True)],
+    )
+    daemon = NetprobeDaemon(mon, data_dir)
+    daemon.start()
+    assert (data_dir / "daemon.json").is_file()
+
+    # 3. Simulated active client PID running from inst is force-killed
+    killed_calls: list[int] = []
+    orig_kill = inst_mod._force_kill_pid
+    monkeypatch.setattr(inst_mod, "_find_active_install_pids", lambda _d: [999999])
+    monkeypatch.setattr(inst_mod, "_force_kill_pid", lambda pid: (killed_calls.append(pid) or True) if pid == 999999 else orig_kill(pid))
+
+    try:
+        res = inst_mod.install_netprobe(source_dir=src, install_dir=inst, home=tmp_path, create_venv=False, modify_path=False)
+        assert res["ok"] is True
+        assert 999999 in res["killed_pids"] and 999999 in killed_calls
+        assert not (data_dir / "daemon.json").exists()
+        assert not (data_dir / "netprobe.pid").exists()
+    finally:
+        daemon.stop()
+
+
+def test_history_modal_preserves_horizontal_scroll_on_live_refresh(tmp_path: Path) -> None:
+    from textual.widgets import DataTable
+
+    async def _run() -> None:
+        mon, _ = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        mon.logger.record("OK 12 ms", "Google", "", interface="vEthernet (Very Long Interface Name)", mode="Directa", protocol="TCP", host="dns.google.example.internal", port="443")
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(112, 30)) as pilot:
+            await pilot.click("#hk-h")
+            await pilot.pause()
+            modal = app.screen
+            assert isinstance(modal, HistoryModal)
+            tbl = modal.query_one("#history-table", DataTable)
+            tbl.scroll_to(x=20, animate=False)
+            await pilot.pause()
+            saved_x = float(tbl.scroll_x)
+            assert saved_x > 0
+
+            # Trigger multiple live refreshes while scrolled horizontally to the right
+            for i in range(3):
+                mon.logger.record(f"OK {10 + i} ms", "Quad9", "", interface="vEthernet (Very Long Interface Name)", mode="Directa", protocol="TCP", host="dns.quad9.net", port="443")
+                modal._reload_if_changed(force=False)
+                await pilot.pause()
+                assert float(tbl.scroll_x) == saved_x
+
+    asyncio.run(_run())
+
+
+def test_spawn_detached_daemon_localized_error_and_crash_detail(tmp_path: Path, monkeypatch) -> None:
+    import netprobe.core.daemon as daemon_mod
+
+    ddir = tmp_path / "data"
+    cleanup_calls = 0
+
+    def _fake_cleanup(_d: Path):
+        nonlocal cleanup_calls
+        cleanup_calls += 1
+        return None
+
+    class _DeadProc:
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+    def _fake_popen(_cmd, stdout=None, stderr=None, **_kw):
+        if stdout is not None:
+            stdout.write("ModuleNotFoundError: No module named 'fake_dep'\n")
+            stdout.flush()
+        return _DeadProc()
+
+    monkeypatch.setattr(daemon_mod, "cleanup_stale_daemon_files", _fake_cleanup)
+    monkeypatch.setattr(daemon_mod.subprocess, "Popen", _fake_popen)
+
+    ok_es, err_es, st_es = daemon_mod.spawn_detached_daemon(base_dir=tmp_path, data_dir=ddir, wait_timeout_s=2.0, lang="es")
+    assert ok_es is False and st_es is None
+    assert "El servicio en segundo plano no respondió a tiempo en el IPC local" in err_es
+    assert "ModuleNotFoundError: No module named 'fake_dep'" in err_es
+    assert cleanup_calls == 1
+
+    ok_en, err_en, st_en = daemon_mod.spawn_detached_daemon(base_dir=tmp_path, data_dir=ddir, wait_timeout_s=2.0, lang="en")
+    assert ok_en is False and st_en is None
+    assert "The background service did not become ready on local IPC in time" in err_en
+    assert cleanup_calls == 2
+
+
+def test_diag_header_and_window_title_switch_on_outage_and_recovery(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+    from netprobe.tui.textual_app import SnapshotUpdated
+
+    is_down = [False]
+
+    def _checker(h, p, m, t, iface=None):
+        if is_down[0]:
+            return CheckResult("NO_RESPONSE", None, "timeout")
+        return CheckResult("OPEN", 10.0, "")
+
+    mon, _ = _make_monitor(
+        tmp_path,
+        checker_fn=_checker,
+        discover_fn=lambda: [
+            NetworkInterface(name="Ethernet 2", ipv4="192.168.1.10", gateway="192.168.1.1", connected=True),
+            NetworkInterface(name="vEthernet (WAN)", ipv4="10.0.0.2", gateway="10.0.0.1", connected=True),
+        ],
+        config_overrides={"language": "es", "debounce_failures": 1},
+    )
+    mon.run_cycle()
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(130, 34)) as pilot:
+            await pilot.pause()
+            buf0 = io.StringIO()
+            Console(file=buf0, width=130, force_terminal=False).print(app._build_diag_bar())
+            assert "DIAGNÓSTICO DE RED" in buf0.getvalue()
+            assert app.title.endswith("— OK")
+
+            # Simulate 2/2 interfaces down via SnapshotUpdated (same path as local & daemon --attach)
+            is_down[0] = True
+            mon.run_cycle()
+            app.post_message(SnapshotUpdated(mon.get_snapshot()))
+            await pilot.pause()
+            buf1 = io.StringIO()
+            Console(file=buf1, width=130, force_terminal=False).print(app._build_diag_bar())
+            assert "CAÍDA DE INTERNET" in buf1.getvalue()
+            assert "CAÍDA DE INTERNET" in app.title
+
+            # Switch to English while in outage
+            await pilot.click("#hk-l")
+            await pilot.pause()
+            buf_en = io.StringIO()
+            Console(file=buf_en, width=130, force_terminal=False).print(app._build_diag_bar())
+            assert "INTERNET OUTAGE" in buf_en.getvalue()
+            assert "INTERNET OUTAGE" in app.title
+
+            # Recover -> restores NETWORK DIAGNOSTICS and OK title
+            is_down[0] = False
+            mon.run_cycle()
+            app.post_message(SnapshotUpdated(mon.get_snapshot()))
+            await pilot.pause()
+            buf2 = io.StringIO()
+            Console(file=buf2, width=130, force_terminal=False).print(app._build_diag_bar())
+            assert "NETWORK DIAGNOSTICS" in buf2.getvalue()
+            assert app.title.endswith("— OK")
+            assert app.query_one("#diag-bar").has_class("status-ok")
+
+    asyncio.run(_run())
+
+
+def test_attach_alert_instant_ansi_splash_banner(monkeypatch, capsys) -> None:
+    import sys
+    import netprobe as np_pkg
+
+    monkeypatch.setattr(np_pkg, "_ATTACH_SPLASH_EMITTED", False)
+    monkeypatch.setattr(sys, "argv", ["netprobe", "--attach-alert", "--lang", "es"])
+    np_pkg._emit_attach_alert_splash()
+    out_es = capsys.readouterr().out
+    assert "ALERTA DE RED DETECTADA" not in out_es
+
+    monkeypatch.setattr(np_pkg, "_ATTACH_SPLASH_EMITTED", False)
+    monkeypatch.setattr(sys, "argv", ["netprobe", "--attach-alert", "--lang", "en"])
+    np_pkg._emit_attach_alert_splash()
+    out_en = capsys.readouterr().out
+    assert "NETWORK ALERT DETECTED" not in out_en
+
+
+def test_daemon_non_blocking_attach_renders_immediately_then_updates(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+    from netprobe.core.daemon import DaemonClientMonitor, NetprobeDaemon
+    from netprobe.core.logging_csv import OutageLogger, load_config, save_config
+
+    data_dir = tmp_path / "data"
+    cfg_path = data_dir / "config.json"
+    cfg, _ = load_config(cfg_path)
+    cfg["language"] = "es"
+    cfg["interval_s"] = 0.5
+    cfg["failures_to_down"] = 1
+    cfg["interfaces"] = ["Ethernet 2"]
+    save_config(cfg_path, cfg)
+    logger = OutageLogger(data_dir / "logs" / "outages.csv")
+    logger.initialize()
+    mon = ContinuityMonitor(
+        cfg,
+        cfg_path,
+        logger,
+        AudioEngine(check_on_init=False),
+        checker_fn=lambda h, p, m, t, iface=None: CheckResult("NO_RESPONSE", None, "timeout"),
+        discover_fn=lambda: [NetworkInterface(name="Ethernet 2", ipv4="192.168.1.10", gateway="192.168.1.1", connected=True)],
+    )
+    mon.run_cycle()
+    daemon = NetprobeDaemon(mon, data_dir)
+    daemon.start()
+    try:
+        # auto_attach=False returns immediately without blocking on IPC
+        proxy = DaemonClientMonitor(
+            daemon.port,
+            daemon.token,
+            cfg_path,
+            logger,
+            AudioEngine(check_on_init=False),
+            auto_attach=False,
+        )
+        assert proxy._attached is False
+        assert proxy.get_snapshot()["daemon_ipc_connecting"] is True
+
+        async def _run() -> None:
+            app = NetprobeApp(proxy, auto_start_worker=False, attach_alert=True)
+            async with app.run_test(size=(120, 34)) as pilot:
+                await pilot.pause()
+                buf0 = io.StringIO()
+                Console(file=buf0, width=120, force_terminal=False).print(app._build_diag_bar())
+                assert "Conectando al servicio en segundo plano..." in buf0.getvalue()
+
+                # First background cycle attaches and populates real outage state + header
+                proxy.run_cycle()
+                from netprobe.tui.textual_app import SnapshotUpdated
+                app.post_message(SnapshotUpdated(proxy.get_snapshot()))
+                await pilot.pause()
+                assert proxy._attached is True
+                buf1 = io.StringIO()
+                Console(file=buf1, width=120, force_terminal=False).print(app._build_diag_bar())
+                assert "CAÍDA DE INTERNET" in buf1.getvalue()
+                assert "Conectando al servicio en segundo plano..." not in buf1.getvalue()
+
+        asyncio.run(_run())
+    finally:
+        daemon.stop()
+
+
+def test_credits_modal_installed_three_buttons_no_clip_and_fast_backdrop(tmp_path: Path) -> None:
+    from textual.widgets import Button
+    from netprobe.tui.modals import CreditsModal
+    from netprobe.tui.theme import NETPROBE_DARK_THEME, NETPROBE_LIGHT_THEME
+
+    # 1. Non-alpha backdrop avoids full-screen per-cell alpha compositing
+    assert NETPROBE_DARK_THEME.variables["np-modal-backdrop"] == "transparent"
+    assert NETPROBE_LIGHT_THEME.variables["np-modal-backdrop"] == "transparent"
+
+    inst_status = {
+        "mode": "installed",
+        "installed": True,
+        "installed_version": "1.7.0",
+        "current_version": "1.7.0",
+        "install_dir": r"C:\Users\demo\AppData\Local\Netprobe",
+        "bin_dir": r"C:\Users\demo\AppData\Local\Netprobe\bin",
+        "path_registered": True,
+        "data_dir": r"C:\Users\demo\AppData\Local\Netprobe\data",
+    }
+
+    async def _run() -> None:
+        mon, _ = _make_monitor(tmp_path, config_overrides={"language": "es"})
+        for lang, expected_back in (("es", "Volver"), ("en", "Back")):
+            for term_w in (80, 120):
+                app = NetprobeApp(mon, auto_start_worker=False)
+                async with app.run_test(size=(term_w, 30)) as pilot:
+                    app.push_screen(CreditsModal(lang, install_status=inst_status))
+                    await pilot.pause()
+                    modal = app.screen
+                    assert isinstance(modal, CreditsModal)
+                    btn_close = modal.query_one("#btn-close", Button)
+                    close_line = "".join(s.text for s in btn_close.render_line(0))
+                    assert expected_back in close_line, f"Clipped at {term_w} ({lang}): {close_line!r}"
+                    muted_txt = "\n".join(str(w.content) for w in modal.query(".credits-muted"))
+                    assert "PATH:" in muted_txt
+                    assert not any(ln.strip().endswith("·") for ln in muted_txt.splitlines())
+                    await pilot.press("escape")
+                    await pilot.pause()
+
+        # Narrow terminal (< 68 cols) wraps 3 installed buttons into 2 rows without clipping
+        app_narrow = NetprobeApp(mon, auto_start_worker=False)
+        async with app_narrow.run_test(size=(60, 30)) as pilot:
+            app_narrow.push_screen(CreditsModal("es", install_status=inst_status))
+            await pilot.pause()
+            modal = app_narrow.screen
+            btn_reset = modal.query_one("#btn-reset", Button)
+            btn_close = modal.query_one("#btn-close", Button)
+            assert btn_reset.region.y < btn_close.region.y
+            close_line = "".join(s.text for s in btn_close.render_line(0))
+            assert "Volver" in close_line
+            await pilot.press("escape")
+            await pilot.pause()
+
+        # BackgroundConfirmModal auto-expands to fit both wide Spanish buttons without clipping Cancelar
+        from netprobe.tui.modals import BackgroundConfirmModal
+
+        app_bg = NetprobeApp(mon, auto_start_worker=False)
+        async with app_bg.run_test(size=(100, 30)) as pilot:
+            app_bg.push_screen(BackgroundConfirmModal("es"))
+            await pilot.pause()
+            modal = app_bg.screen
+            btn_cancel = modal.query_one("#btn-cancel", Button)
+            cancel_line = "".join(s.text for s in btn_cancel.render_line(0))
+            assert "Cancelar" in cancel_line, f"BackgroundConfirmModal clipped: {cancel_line!r}"
+            await pilot.press("escape")
+            await pilot.pause()
+
+    asyncio.run(_run())
+
+
+def test_visual_alert_banner_blink_priority_tokens_and_recovery(tmp_path: Path) -> None:
+    from netprobe.models import TargetState
+    from netprobe.tui.theme import NETPROBE_DARK_THEME, NETPROBE_LIGHT_THEME
+
+    for th in (NETPROBE_DARK_THEME, NETPROBE_LIGHT_THEME):
+        assert th.variables["np-alert-down-bg"] == "#ff3b30"
+        assert th.variables["np-alert-down-dim-bg"] == "#c92a22"
+        assert th.variables["np-alert-down-fg"] == "#000000"
+        assert th.variables["np-alert-svc-bg"] == "#ffcc00"
+        assert th.variables["np-alert-svc-dim-bg"] == "#d4a600"
+        assert th.variables["np-alert-svc-fg"] == "#000000"
+
+    mon, _ = _make_monitor(
+        tmp_path / "visual_banner_blink",
+        config_overrides={"language": "es", "visual_mode": True},
+    )
+
+    down_site = TargetState(
+        group="custom",
+        name="API Core",
+        host="10.0.0.5",
+        port=443,
+        method="tcp",
+        status="DOWN",
+    )
+
+    async def _run() -> None:
+        app = NetprobeApp(mon, auto_start_worker=False)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            header = app.query_one("#shell-header")
+            alert_lbl = app.query_one("#header-alert-text")
+
+            # 1) Normal state: logo visible, no alert classes
+            assert not header.has_class("alert-down")
+            assert not header.has_class("alert-service-down")
+            assert not header.has_class("alert-blink")
+
+            # 2) Service-only outage -> yellow banner
+            app._snap = {
+                "language": "es",
+                "visual_mode": True,
+                "internet_status": "UP",
+                "interfaces": [
+                    {"name": "Ethernet", "is_up": True, "internet_status": "UP", "custom_sites": [down_site]},
+                    {"name": "Wi-Fi", "is_up": True, "internet_status": "UP", "custom_sites": []},
+                ],
+            }
+            app._update_header_banner()
+            await pilot.pause()
+            assert header.has_class("alert-service-down")
+            assert not header.has_class("alert-down")
+            assert "CAÍDA DE SERVICIO: API Core (10.0.0.5:443)" in str(alert_lbl.content)
+
+            # _tick_ui toggles .alert-blink when visual_mode is True
+            before_blink = header.has_class("alert-blink")
+            app._tick_ui()
+            assert header.has_class("alert-blink") != before_blink
+            app._tick_ui()
+            assert header.has_class("alert-blink") == before_blink
+
+            # 3) Single interface down + service down -> red interface banner takes priority
+            app._snap = {
+                "language": "es",
+                "visual_mode": True,
+                "internet_status": "UP",
+                "interfaces": [
+                    {"name": "Ethernet", "is_up": False, "internet_status": "DOWN", "custom_sites": [down_site]},
+                    {"name": "Wi-Fi", "is_up": True, "internet_status": "UP", "custom_sites": []},
+                ],
+            }
+            app._update_header_banner()
+            await pilot.pause()
+            assert header.has_class("alert-down")
+            assert not header.has_class("alert-service-down")
+            assert "CAÍDA DE INTERFAZ: Ethernet" in str(alert_lbl.content)
+
+            # 4) Multiple interfaces down -> CAÍDA DE RED: 2/2 INTERFACES CAÍDAS
+            app._snap = {
+                "language": "es",
+                "visual_mode": True,
+                "internet_status": "DOWN",
+                "interfaces": [
+                    {"name": "Ethernet", "is_up": False, "internet_status": "DOWN", "custom_sites": []},
+                    {"name": "Wi-Fi", "is_up": False, "internet_status": "DOWN", "custom_sites": []},
+                ],
+            }
+            app._update_header_banner()
+            await pilot.pause()
+            assert header.has_class("alert-down")
+            assert "CAÍDA DE RED: 2/2 INTERFACES CAÍDAS (Ethernet, Wi-Fi)" in str(alert_lbl.content)
+
+            # 5) Disabling visual_mode restores logo and clears .alert-blink
+            mon.config["visual_mode"] = False
+            app._snap["visual_mode"] = False
+            app._update_header_banner()
+            app._tick_ui()
+            await pilot.pause()
+            assert not header.has_class("alert-down")
+            assert not header.has_class("alert-service-down")
+            assert not header.has_class("alert-blink")
+
+            # 6) Re-enable visual_mode and recover -> logo restored
+            mon.config["visual_mode"] = True
+            app._snap = {
+                "language": "es",
+                "visual_mode": True,
+                "internet_status": "UP",
+                "interfaces": [
+                    {"name": "Ethernet", "is_up": True, "internet_status": "UP", "custom_sites": []},
+                    {"name": "Wi-Fi", "is_up": True, "internet_status": "UP", "custom_sites": []},
+                ],
+            }
+            app._update_header_banner()
+            app._tick_ui()
+            await pilot.pause()
+            assert not header.has_class("alert-down")
+            assert not header.has_class("alert-service-down")
+            assert not header.has_class("alert-blink")
 
     asyncio.run(_run())

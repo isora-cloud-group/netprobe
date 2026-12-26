@@ -371,7 +371,9 @@ Las teclas de acceso rápido del pie de página **DEBEN** priorizar la **primera
 | Col 2 · Fila 1 | `[K]` | `Conectar` / `Clientes conectados` | `Connect` / `Connected Clients` | Sí | Evita colisión con `[C]` (*Credits*) |
 | Col 2 · Fila 2 | `[R]` | `Cambiar Vista` / `Servidores activos` | `Switch View` / `Active Servers` | Sí | **R**emote / se**R**vers |
 | Col 3 · Fila 0 | `[C]` | `Créditos` | `Credits` | No | Inicial de **C**redits |
-| Col 3 · Fila 1 | `[Q]` | `Salir` | `Quit` | No | Inicial de **Q**uit |
+| Col 3 · Fila 1 | `[G]` | `Segundo plano` | `Background` | Sí | Back**g**round daemon (evita colisión con `[B]`) |
+| Col 3 · Fila 2 | `[N]` | `Instalar` *(solo modo portable)* | `Install` *(portable mode only)* | Sí | I**n**stall (siempre antes de `[Q]`; evita colisión con `[I]`) |
+| Col 4 · Fila 0 | `[Q]` | `Salir` | `Quit` | No | Inicial de **Q**uit |
 
 - Atajos globales no mostrados en el pie de página: `[M]` silenciar/reactivar alerta sonora, `[V]` alternar alerta visual, `[?]` / `[F1]` abrir ayuda rápida (`HelpModal` o `QuickMenuModal` en `< 70 cols`).
 
@@ -386,7 +388,11 @@ Las teclas de acceso rápido del pie de página **DEBEN** priorizar la **primera
 - [ ] **ModalNavMixin:** `↑`/`↓` continuo, `←`/`→` en footer (sin interceptar `Input` ni `◀ ▶`), `Home`/`End` fuera de `Input`, `Esc` en cascada conservando cursor del padre.
 - [ ] **Safe Focus:** foco inicial en `Cancelar`/`Volver`/`No` en acciones destructivas/borrador/cambio de modo, y en `Editar` en popovers contextuales.
 - [ ] **Borrador y Toasts:** `Configuración de alarma` edita en borrador, guarda con `Guardar`, descarta con `Esc`, sin emitir toasts. Máximo **2 toasts** simultáneos en el resto de la app.
-- [ ] **Layout 3×N y `ⓘ`:** footer llenado verticalmente en bloques de máximo 3 filas (`3 · 3 · 3 · 2` en `≥ 95 cols`, `6 · 5` en `< 95 cols`) con iconos `ⓘ` alineados dinámicamente por columna.
+- [ ] **Layout 3×N y `ⓘ`:** footer llenado verticalmente en bloques de máximo 3 filas (`3 · 3 · 3 · 3 · 1` con 13 ítems en `≥ 95 cols`, `6 · 5` / `7 · 6` en `< 95 cols`) con iconos `ⓘ` alineados dinámicamente por columna usando `cell_len`.
+- [ ] **Fondo transparente y temas adaptativos:** `transparent`/`ansi_default` en vista principal con temas `netprobe-dark` / `netprobe-light`, modales sólidos y contraste reforzado en foco.
+- [ ] **Banner visual superior y encabezado de caída:** `#shell-header` reemplaza el logo por `#header-alert-text` (`#000000` sobre rojo `#ff3b30` o amarillo `#ffcc00`, parpadeo `0.5 s`); `#diag-bar` y `self.title` cambian a `CAÍDA DE INTERNET` / `INTERNET OUTAGE` cuando todas las interfaces caen.
+- [ ] **Preservación de `scroll_x` y renderizado rápido:** `HistoryModal` preserva `scroll_x` con `call_after_refresh` + `clear(columns=False)`; `cli.py`/`textual_app.py` usan lazy imports y `--attach`/`--attach-alert` conecta de forma asíncrona sin bloquear el primer frame.
+- [ ] **Daemon, IPC y rutas `data/`:** `stdout`/`stderr` del daemon redirigidos a `data/logs/daemon.log` (nunca `PIPE` sin consumidor), limpieza de PID/IPC obsoletos, apertura directa de terminal sin `powershell.exe`, `data/` aislado y preservado en `--uninstall`, y detención de procesos activos antes de actualizar en `--install`.
 - [ ] **Breakpoints y reloj:** probado en `≥ 110`, `70–109` y `< 70 cols` pasando `event.size.width` en `on_resize`; reloj `HH:MM:SS (UTC±HH:MM)` activo; unidades intactas en modo compacto.
 - [ ] **Datos atómicos vs. vista dual:** `connections_history.jsonl` sin concatenar `IP (MAC)`; vista filtrada oculta `Servidor` y separa `IP Cliente` / `MAC`; límite visual de 500 filas con `add_rows(...)` y conteo real ligero; timers cancelados en `on_unmount()`.
 - [ ] **Arranque no bloqueante:** `on_mount()` inmediato; máquina `stopped → starting → running | failed`; `SERVER_START_FAILED` con causa exacta en log.

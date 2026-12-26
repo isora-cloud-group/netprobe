@@ -5,11 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.7.0] - 2026-12-26
+
+### Added
+- **Background Daemon Architecture & Local IPC (`netprobe/core/daemon.py`):** Decoupled the headless monitoring backend (`NetprobeDaemon`, zero Textual imports) from the TUI client (`DaemonClientMonitor`) communicating over localhost TCP (`127.0.0.1`) using JSON Lines authenticated by a per-session token in `data/daemon.json` and PID tracking in `data/netprobe.pid`.
+- **Daemon Lifecycle, Auto-Recovery & CLI Flags:** Added `--daemon`, `--attach`, `--attach-alert`, and `--stop-daemon` CLI flags, `[G] Background` footer hotkey (`BackgroundConfirmModal` & `DaemonQuitModal`: *Return to background* vs. *Stop monitoring and exit*), stale PID/IPC cleanup, Windows `stdout`/`stderr` redirection to `data/logs/daemon.log` (preventing pipe deadlocks), automatic TUI reconnection with status indicator, and maximized crash/outage terminal reopening with anti-loop debounce and direct executable launch (bypassing `powershell.exe` / `PSReadLine` startup delays).
+- **Transparent Background & Adaptive High-Contrast Themes (`netprobe/tui/theme.py`):** Added `netprobe-dark` and `netprobe-light` themes with `transparent` / `ansi_default` main surfaces, solid high-contrast modal/popover backgrounds, and stronger focus contrast.
+- **Restored Full-Width Visual Alert Banner:** Replaced the top `#shell-header` logo during active outages (when Visual Alert is enabled) with a gentle 0.5 s blinking full-width banner using `#000000` black text on bright red (`#ff3b30` / `#c92a22`) for interface/network outages (`INTERFACE DOWN` / `NETWORK OUTAGE`) and bright yellow (`#ffcc00` / `#d4a600`) for service-only outages (`SERVICE DOWN`).
+
+### Changed
+- **Fast Non-Blocking Startup & Smooth Modals:** Applied lazy imports across `cli.py` / `textual_app.py`, non-blocking async IPC connection in `--attach` / `--attach-alert`, 1-second session timer ticks, and streamlined modal transitions.
+- **Strict 3-Row Column-Major Footer & Exact `ⓘ` Alignment:** Changed `#hotkeys-grid` to strict 3-row vertical chunking (`3 · 3 · 3 · 3 · 1` with 13 items) and `cell_len`-based padding so every `ⓘ` badge aligns vertically per column.
+- **Global `↑`/`↓` Form Navigation & Safe `Enter`:** Enabled `↑`/`↓` focus traversal across all modals and forms, removed premature global `Enter` form submission when controls like `Interfaces` open with `Enter`, and improved responsive modal sizing (`min-width`/`max-width`, wrapping 3-button footers in `CreditsModal` without clipping `[Esc / Enter] Back`).
+- **Live History Scroll Preservation & Localized IPC Errors:** Preserved horizontal scroll (`scroll_x`) in `[H] History` during live table refreshes, and localized all daemon/IPC error messages in `ES`/`EN`.
+
+### Fixed
+- Fixed Windows `daemon IPC unavailable` when starting HTTP/JSON servers without an active daemon, `NetprobeApp` `on_key` / `BackgroundConfirmModal` crashes, and partial-interface outage detection (`down_ifaces`) in `#shell-header`.
+
 ## [1.6.0] - 2026-12-26
 
 ### Added
-- **User-Space Installer & Portable Mode (`netprobe/core/installer.py`):** Added unprivileged installation to `%LOCALAPPDATA%\Netprobe` (Windows `bin/netprobe.cmd`) and `~/.local/share/netprobe` (Linux/macOS `~/.local/bin/netprobe`), automatic replacement backups to `releases/v{old}` (with timestamp suffix on collisions), safe user-level `PATH` registration (`HKCU\Environment` preserving `REG_EXPAND_SZ` + `WM_SETTINGCHANGE` on Windows; marked shell blocks on POSIX), clean uninstallation preserving `data/` and logs, `[N] Install` footer option in Portable Mode, `Uninstall` + install status in `CreditsModal` in Installed Mode, and `--install`, `--uninstall`, and `--install-status` (`--status`) CLI flags.
+- **User-Space Installer & Portable Mode (`netprobe/core/installer.py`):** Added unprivileged installation to `%LOCALAPPDATA%\Netprobe` (Windows `bin/netprobe.cmd`) and `~/.local/share/netprobe` (Linux/macOS `~/.local/bin/netprobe`), automatic replacement backups to `releases/v{old}` (with timestamp suffix on collisions, always stopping active daemon/client processes before replacing), safe user-level `PATH` registration (`HKCU\Environment` preserving `REG_EXPAND_SZ` + `WM_SETTINGCHANGE` on Windows; marked shell blocks on POSIX), clean uninstallation preserving `data/` and logs, `[N] Install` footer option in Portable Mode (placed before `[Q] Quit`), `Uninstall` + install status in `CreditsModal` in Installed Mode, and `--install`, `--uninstall`, and `--install-status` (`--status`) CLI flags.
 - **Centralized `data/` Runtime Directory & Auto-Migration:** Unified runtime state under `data/` (`data/config.json`, `data/.netprobe.key`, `data/logs/`) with non-destructive startup migration (`migrate_legacy_runtime_data`) from legacy root files, plus `docs/DESIGN_SYSTEM.md` organization and `requirements.txt` sync header.
+
+### Fixed
+- Fixed `UnboundLocalError` on `tr` in `netprobe/cli.py` when running `--install`, and audited all CLI flags with safe fallbacks.
 
 ## [1.5.0] - 2026-12-26
 
