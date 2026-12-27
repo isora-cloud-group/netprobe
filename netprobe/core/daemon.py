@@ -60,6 +60,7 @@ _ALLOWED_RPC_METHODS = frozenset({
     "reset_to_defaults",
     "get_remote_client_credentials",
     "configure_remote_client",
+    "get_runtime_mode",
     "disconnect_remote_client",
     "list_remote_clients",
     "get_remote_client_name",
@@ -148,21 +149,32 @@ def read_daemon_state(data_dir: Path) -> dict[str, Any] | None:
 
 
 def write_daemon_files(data_dir: Path, pid: int, port: int, token: str) -> None:
-    """Atomically write data/netprobe.pid and data/daemon.json."""
+    """Atomically write data/netprobe.pid and data/daemon.json with restrictive permissions."""
+    import tempfile
+
     data_dir.mkdir(parents=True, exist_ok=True)
     pp = _pid_path(data_dir)
     sp = _state_path(data_dir)
-    tmp_p = pp.with_suffix(".pid.tmp")
-    tmp_s = sp.with_suffix(".json.tmp")
-    tmp_p.write_text(str(pid), encoding="utf-8")
-    os.replace(tmp_p, pp)
-    tmp_s.write_text(json.dumps({"pid": pid, "port": port, "token": token}, indent=2), encoding="utf-8")
-    if os.name != "nt":
+
+    def _atomic_write(target: Path, data: bytes, *, restrict: bool) -> None:
+        fd, tmp_name = tempfile.mkstemp(dir=str(data_dir), prefix=f".{target.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
         try:
-            os.chmod(tmp_s, 0o600)
-        except OSError:
-            pass
-    os.replace(tmp_s, sp)
+            if restrict and os.name != "nt":
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp_path, target)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    _atomic_write(pp, str(pid).encode("utf-8"), restrict=False)
+    payload = json.dumps({"pid": pid, "port": port, "token": token}, indent=2).encode("utf-8")
+    _atomic_write(sp, payload, restrict=True)
 
 
 def remove_daemon_files(data_dir: Path) -> None:
@@ -606,19 +618,24 @@ class NetprobeDaemon:
             if not raw:
                 return
             req = json.loads(raw.decode("utf-8", errors="replace"))
-            tok = str(req.get("token", ""))
-            if not hmac.compare_digest(tok, self.token):
-                resp: dict[str, Any] = {"ok": False, "error": "unauthorized"}
+            if not isinstance(req, dict):
+                resp: dict[str, Any] = {"ok": False, "error": "invalid_request"}
             else:
-                cmd = str(req.get("cmd", ""))
-                payload = req.get("payload") or {}
-                resp = self._dispatch_command(cmd, payload)
+                tok = str(req.get("token", ""))
+                if not hmac.compare_digest(tok.encode("utf-8"), self.token.encode("utf-8")):
+                    resp = {"ok": False, "error": "unauthorized"}
+                else:
+                    cmd = str(req.get("cmd", ""))
+                    payload = req.get("payload")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    resp = self._dispatch_command(cmd, payload)
             writer.write((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
             await writer.drain()
         except Exception as exc:
             _log_daemon_error(self.data_dir, "ipc_client", exc)
             try:
-                writer.write((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
+                writer.write((json.dumps({"ok": False, "error": "ipc_error"}) + "\n").encode("utf-8"))
                 await writer.drain()
             except Exception:
                 pass
@@ -651,7 +668,63 @@ class NetprobeDaemon:
             return {"ok": True}
         if cmd == "set_config":
             if isinstance(payload.get("config"), dict):
-                save_config(self.monitor.config_path, payload["config"])
+                new_cfg = dict(payload["config"])
+                # Never allow IPC set_config to overwrite encrypted tokens with "[redacted]" or plaintext.
+                cur_cfg = self.monitor.config
+                cur_cli = cur_cfg.get("remote_client") or {}
+                new_cli = new_cfg.get("remote_client")
+                if isinstance(new_cli, dict):
+                    nt = str(new_cli.get("token_enc", "")).strip()
+                    if nt == "[redacted]" or (nt and not nt.startswith("enc:")):
+                        new_cli = dict(new_cli)
+                        same_target = (
+                            str(new_cli.get("host", "")).strip() == str(cur_cli.get("host", "")).strip()
+                            and int(new_cli.get("port", 0) or 0) == int(cur_cli.get("port", 0) or 0)
+                        )
+                        new_cli["token_enc"] = str(cur_cli.get("token_enc", "")) if same_target else ""
+                        new_cfg["remote_client"] = new_cli
+                cur_clients_map = {
+                    (str(c.get("host", "")).strip(), int(c.get("port", 0))): str(c.get("token_enc", ""))
+                    for c in (cur_cfg.get("remote_clients") or [])
+                    if isinstance(c, dict)
+                }
+                if isinstance(new_cfg.get("remote_clients"), list):
+                    sanitized_clients = []
+                    for c in new_cfg["remote_clients"]:
+                        if not isinstance(c, dict):
+                            continue
+                        cd = dict(c)
+                        nt = str(cd.get("token_enc", "")).strip()
+                        ck = (str(cd.get("host", "")).strip(), int(cd.get("port", 0) or 0))
+                        if nt == "[redacted]" or (nt and not nt.startswith("enc:")):
+                            cd["token_enc"] = cur_clients_map.get(ck, "")
+                        sanitized_clients.append(cd)
+                    new_cfg["remote_clients"] = sanitized_clients
+                cur_srvs_map = {
+                    str(s.get("id") or f"{s.get('host', '')}:{s.get('port', '')}"): str(s.get("token_enc", ""))
+                    for s in (cur_cfg.get("remote_servers") or [])
+                    if isinstance(s, dict)
+                }
+                if isinstance(new_cfg.get("remote_servers"), list):
+                    sanitized_srvs = []
+                    for s in new_cfg["remote_servers"]:
+                        if not isinstance(s, dict):
+                            continue
+                        sd = dict(s)
+                        nt = str(sd.get("token_enc", "")).strip()
+                        hp_id = f"{str(sd.get('host', '')).strip()}:{int(sd.get('port', 0) or 0)}"
+                        sid = str(sd.get("id") or hp_id).strip()
+                        if nt == "[redacted]" or (nt and not nt.startswith("enc:")):
+                            sd["token_enc"] = cur_srvs_map.get(sid, "") if sid == hp_id else ""
+                        sanitized_srvs.append(sd)
+                    new_cfg["remote_servers"] = sanitized_srvs
+                if isinstance(new_cfg.get("remote_server"), dict):
+                    leg = dict(new_cfg["remote_server"])
+                    lnt = str(leg.get("token_enc", "")).strip()
+                    if lnt == "[redacted]" or (lnt and not lnt.startswith("enc:")):
+                        leg["token_enc"] = ""
+                    new_cfg["remote_server"] = leg
+                save_config(self.monitor.config_path, new_cfg)
                 cfg, _w = load_config(self.monitor.config_path)
                 with self.monitor._lock:
                     self.monitor.config = cfg
@@ -670,11 +743,40 @@ class NetprobeDaemon:
             res = fn(*args, **kwargs)
             if method == "configure_remote_client" and isinstance(res, tuple) and len(res) == 3 and isinstance(res[2], dict):
                 res = (res[0], res[1], snapshot_to_json_dict(res[2]))
+            elif method == "get_remote_client_credentials" and isinstance(res, tuple) and len(res) >= 5:
+                # Never expose decrypted plaintext remote tokens over plaintext localhost IPC.
+                res = (res[0], res[1], res[2], res[3], "")
+            elif method == "list_remote_clients" and isinstance(res, list):
+                res = [
+                    (it[0], it[1], it[2], "") if (isinstance(it, (list, tuple)) and len(it) >= 4) else it
+                    for it in res
+                ]
+            safe_cfg = dict(self.monitor.config)
+            if isinstance(safe_cfg.get("remote_client"), dict):
+                rc = dict(safe_cfg["remote_client"])
+                if rc.get("token_enc"):
+                    rc["token_enc"] = "[redacted]"
+                safe_cfg["remote_client"] = rc
+            if isinstance(safe_cfg.get("remote_clients"), list):
+                safe_cfg["remote_clients"] = [
+                    {**dict(c), "token_enc": "[redacted]"} if (isinstance(c, dict) and c.get("token_enc")) else c
+                    for c in safe_cfg["remote_clients"]
+                ]
+            if isinstance(safe_cfg.get("remote_servers"), list):
+                safe_cfg["remote_servers"] = [
+                    {**dict(s), "token_enc": "[redacted]"} if (isinstance(s, dict) and s.get("token_enc")) else s
+                    for s in safe_cfg["remote_servers"]
+                ]
+            if isinstance(safe_cfg.get("remote_server"), dict):
+                rs = dict(safe_cfg["remote_server"])
+                if rs.get("token_enc"):
+                    rs["token_enc"] = "[redacted]"
+                safe_cfg["remote_server"] = rs
             return {
                 "ok": True,
                 "result": res,
                 "state": self._serialize_state(),
-                "config": self.monitor.config,
+                "config": safe_cfg,
             }
         if cmd == "stop_daemon":
             self._stop_event.set()
@@ -882,7 +984,8 @@ class DaemonClientMonitor:
         return snap
 
     def _push_config(self) -> None:
-        save_config(self.config_path, self.config)
+        # Never write the redacted client-side config dict directly to config.json;
+        # let the daemon (which holds the real encrypted token_enc values) persist atomically.
         try:
             ipc_request(self.daemon_port, self.daemon_token, "set_config", {"config": self.config}, timeout_s=1.5)
         except OSError:
@@ -1090,6 +1193,10 @@ class DaemonClientMonitor:
             return bool(res[0]), str(res[1]), int(res[2]), bool(res[3]), str(res[4])
         return (False, "", 8787, True, "")
 
+    def get_runtime_mode(self) -> str:
+        from netprobe.core.installer import get_runtime_mode as _get_rm
+        return str(self._rpc("get_runtime_mode", default=_get_rm()) or "portable")
+
     def configure_remote_client(
         self,
         host: str,
@@ -1097,6 +1204,7 @@ class DaemonClientMonitor:
         use_auth: bool,
         raw_token: str = "",
         name: str = "",
+        remember: bool = True,
     ) -> tuple[bool, str, dict[str, Any] | None]:
         res = self._rpc(
             "configure_remote_client",
@@ -1105,6 +1213,7 @@ class DaemonClientMonitor:
             use_auth,
             raw_token=raw_token,
             name=name,
+            remember=remember,
             default=None,
         )
         if isinstance(res, (list, tuple)) and len(res) >= 3:

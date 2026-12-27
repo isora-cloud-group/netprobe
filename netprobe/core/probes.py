@@ -124,6 +124,15 @@ def _build_dns_query(hostname: str) -> tuple[int, bytes]:
 
 
 def _is_valid_dns_response(txid: int, resp: bytes) -> bool:
+    """Validate an RFC 1035 DNS UDP response packet.
+
+    Args:
+        txid: Expected 16-bit transaction identifier from the query.
+        resp: Raw UDP response bytes.
+
+    Returns:
+        ``True`` if packet length >= 12, transaction ID matches, QR=1, RCODE=0, and ANCOUNT >= 1.
+    """
     if len(resp) < 12:
         return False
     resp_id, flags, _qd, ancount = struct.unpack("!HHHH", resp[:8])

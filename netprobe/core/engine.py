@@ -13,7 +13,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from netprobe.audio import AudioEngine
-from netprobe.core.interfaces import discover_network_interfaces, get_local_interface_mac, resolve_configured_interfaces
+from netprobe.core.installer import get_runtime_mode
+from netprobe.core.interfaces import (
+    discover_network_interfaces,
+    get_local_interface_mac,
+    resolve_configured_interfaces,
+    resolve_configured_interfaces_with_fallback,
+)
 from netprobe.core.logging_csv import OutageLogger, save_config
 from netprobe.core.probes import check_dns, detect_default_gateway, run_check
 from netprobe.core.remote import (
@@ -21,7 +27,8 @@ from netprobe.core.remote import (
     ConnectionLogger,
     RemoteServerManager,
     RemoteStatusServer,
-    decrypt_token,
+    decrypt_token_strict,
+    delete_keyring_token,
     encrypt_token,
     fetch_remote_status,
     generate_bearer_token,
@@ -80,6 +87,7 @@ class ContinuityMonitor:
         discover_fn: Callable[[], list[NetworkInterface]] = discover_network_interfaces,
         on_update: Callable[[dict[str, Any]], None] | None = None,
         event_queue: queue.Queue[dict[str, Any]] | None = None,
+        runtime_mode: str | None = None,
     ) -> None:
         self.config = config
         self.config_path = config_path
@@ -99,12 +107,22 @@ class ContinuityMonitor:
 
         self.language: str = resolve_language(config.get("language", "auto"))
         self.warnings: list[str] = list(initial_warnings or [])
+        self._recent_events: deque[tuple[str, str, str]] = deque(maxlen=4)
+        self._latency_history: deque[float | None] = deque(maxlen=60)
         if logger.write_error:
             self._add_warning(logger.write_error)
 
+        self._runtime_mode_override: str | None = runtime_mode
+        self._session_tokens: dict[tuple[str, int], str] = {}
+        self._machine_binding_warnings: list[str] = []
+        self._fallback_missing_interfaces: list[str] = []
+
         specs = list(config.get("interfaces", []))
         discovered = self._discover_fn() if (self._uses_explicit_interfaces(specs) or config.get("detect_gateway", False)) else []
-        resolved = resolve_configured_interfaces(specs, discovered)
+        resolved, missing = resolve_configured_interfaces_with_fallback(specs, discovered)
+        self._fallback_missing_interfaces = list(missing)
+        if missing:
+            self._add_warning(tr(self.language, "iface_fallback_notice", ifaces=", ".join(missing)))
         self.contexts: list[InterfaceContext] = [self._build_context(spec, iface) for spec, iface in resolved]
 
         now = self._clock_fn()
@@ -114,8 +132,6 @@ class ContinuityMonitor:
         self._last_cycle_ts: float = now
         self.flash_type: str | None = None
         self.flash_until_ts: float = 0.0
-        self._latency_history: deque[float | None] = deque(maxlen=60)
-        self._recent_events: deque[tuple[str, str, str]] = deque(maxlen=4)
         self._temp_default_routing: bool = False
         self._vpn_redirected: bool = False
         self._config_generation: int = 0
@@ -242,14 +258,16 @@ class ContinuityMonitor:
         return self._discover_fn()
 
     def _refresh_contexts_from_os(self) -> None:
-        """Refresh adapter IPv4/gateway/connection state while preserving debounce history."""
+        """Refresh adapter IPv4/gateway/connection state while preserving debounce history and fallback safety."""
         if self._temp_default_routing:
             return
         specs = list(self.config.get("interfaces", []))
         if not self._uses_explicit_interfaces(specs):
+            self._fallback_missing_interfaces = []
             return
         discovered = self._discover_fn()
-        resolved = resolve_configured_interfaces(specs, discovered)
+        resolved, missing = resolve_configured_interfaces_with_fallback(specs, discovered)
+        self._fallback_missing_interfaces = list(missing)
         existing = {ctx.iface.name.lower(): ctx for ctx in self.contexts}
         updated: list[InterfaceContext] = []
         for spec, iface in resolved:
@@ -272,6 +290,7 @@ class ContinuityMonitor:
         with self._lock:
             self._config_generation += 1
             self._temp_default_routing = False
+            self._fallback_missing_interfaces = []
             discovered = self._discover_fn() if self._uses_explicit_interfaces(cleaned) else []
             resolved = resolve_configured_interfaces(cleaned, discovered)
             existing = {ctx.iface.name.lower(): ctx for ctx in self.contexts}
@@ -328,7 +347,8 @@ class ContinuityMonitor:
                 self._vpn_redirected = False
                 specs = list(self.config.get("interfaces", []))
                 discovered = self._discover_fn() if (self._uses_explicit_interfaces(specs) or self.config.get("detect_gateway", False)) else []
-                resolved = resolve_configured_interfaces(specs, discovered)
+                resolved, missing = resolve_configured_interfaces_with_fallback(specs, discovered)
+                self._fallback_missing_interfaces = list(missing)
                 self.contexts = [self._build_context(spec, iface) for spec, iface in resolved]
             self._persist()
             mode_lbl = "VPN" if bool(enabled) else "Directa"
@@ -975,11 +995,23 @@ class ContinuityMonitor:
 
     def reset_to_defaults(self) -> str:
         """Reset config.json to factory defaults in-place without deleting outages.csv."""
+        removed_tokens: list[str] = []
         with self._lock:
             self._config_generation += 1
+            for s in self.config.get("remote_servers") or []:
+                if isinstance(s, dict):
+                    removed_tokens.append(str(s.get("token_enc", "")))
+            for c in self.config.get("remote_clients") or []:
+                if isinstance(c, dict):
+                    removed_tokens.append(str(c.get("token_enc", "")))
+            cli_old = self.config.get("remote_client")
+            if isinstance(cli_old, dict):
+                removed_tokens.append(str(cli_old.get("token_enc", "")))
+            self._session_tokens.clear()
             self.config = copy.deepcopy(DEFAULT_CONFIG)
             self._temp_default_routing = False
             self._vpn_redirected = False
+            self._fallback_missing_interfaces = []
             self._persist()
             self.contexts = [self._build_context("default", NetworkInterface(name="default"))]
             self._latency_history.clear()
@@ -990,10 +1022,42 @@ class ContinuityMonitor:
                 self.audio.clear_active()
             self.remote_manager.stop_all()
             lang = self.language
+        for te in set(removed_tokens):
+            if te:
+                delete_keyring_token(te)
         return tr(lang, "msg_reset_config")
 
     def _remote_key_path(self) -> Path:
         return self.config_path.parent / ".netprobe.key"
+
+    def get_runtime_mode(self) -> str:
+        """Return 'installed' or 'portable' for the active Netprobe process."""
+        if self._runtime_mode_override in ("installed", "portable"):
+            return self._runtime_mode_override
+        return get_runtime_mode()
+
+    def _decrypt_stored_token(self, stored: str) -> str:
+        """Decrypt a stored token strictly, surfacing machine-binding mismatch warnings safely."""
+        if not stored:
+            return ""
+        pt, err = decrypt_token_strict(
+            stored,
+            key_path=self._remote_key_path(),
+            mode=self.get_runtime_mode(),
+        )
+        if err == "machine_mismatch":
+            msg = tr(self.language, "sec_machine_mismatch")
+            if msg not in self._machine_binding_warnings:
+                self._machine_binding_warnings.append(msg)
+            self._add_warning(msg)
+            return ""
+        if err == "legacy_plaintext":
+            msg = tr(self.language, "sec_machine_mismatch")
+            if self.get_runtime_mode() == "installed":
+                self._add_warning(msg)
+                return ""
+            return pt
+        return pt if not err else ""
 
     def get_execution_mode(self) -> str:
         """Return 'server' if active/starting servers exist or execution_mode is 'server', else 'client'."""
@@ -1062,7 +1126,7 @@ class ContinuityMonitor:
         sid = str(srv_cfg.get("id") or f"{host}:{port}")
         name = str(srv_cfg.get("name") or host)
         use_auth = bool(srv_cfg.get("use_auth", True))
-        token = decrypt_token(str(srv_cfg.get("token_enc", "")), key_path=self._remote_key_path()) if use_auth else ""
+        token = self._decrypt_stored_token(str(srv_cfg.get("token_enc", ""))) if use_auth else ""
         if not host or (use_auth and not token):
             err_msg = tr(self.language, "srv_err_missing_token", detail=sid)
             self.remote_manager.set_state(sid, "failed", err_msg)
@@ -1147,7 +1211,12 @@ class ContinuityMonitor:
                 "host": clean_ip,
                 "port": srv.port,
                 "use_auth": bool(use_auth),
-                "token_enc": encrypt_token(effective_token, key_path=self._remote_key_path()) if use_auth else "",
+                "token_enc": encrypt_token(
+                    effective_token,
+                    key_path=self._remote_key_path(),
+                    mode=self.get_runtime_mode(),
+                    account_id=f"server:{srv.server_id}",
+                ) if use_auth else "",
                 "enabled": True,
             })
             self.config["remote_servers"] = servers
@@ -1170,7 +1239,7 @@ class ContinuityMonitor:
         port = int(target.get("port", 8787))
         name = str(target.get("name") or host)
         use_auth = bool(target.get("use_auth", True))
-        token = decrypt_token(str(target.get("token_enc", "")), key_path=self._remote_key_path()) if use_auth else ""
+        token = self._decrypt_stored_token(str(target.get("token_enc", ""))) if use_auth else ""
         if use_auth and not token:
             return False, tr(lang, "srv_err_missing_token", detail=server_id)
         active_ids = {s.server_id for s in self.remote_manager.running_servers()}
@@ -1225,14 +1294,18 @@ class ContinuityMonitor:
         if srv is not None:
             self.conn_logger.record("SERVER_STOPPED", srv.server_id, "", server_ip=srv.host, server_port=srv.port)
         with self._lock:
+            old_list = [s for s in (self.config.get("remote_servers") or []) if isinstance(s, dict)]
+            removed_entries = [s for s in old_list if str(s.get("id") or f"{s.get('host')}:{s.get('port')}") == server_id]
             servers = [
                 dict(s)
-                for s in (self.config.get("remote_servers") or [])
-                if isinstance(s, dict) and str(s.get("id") or f"{s.get('host')}:{s.get('port')}") != server_id
+                for s in old_list
+                if str(s.get("id") or f"{s.get('host')}:{s.get('port')}") != server_id
             ]
             self.config["remote_servers"] = servers
             self._persist()
             lang = self.language
+        for rem in removed_entries:
+            delete_keyring_token(str(rem.get("token_enc", "")))
         return True, tr(lang, "srv_removed", detail=server_id)
 
     def edit_remote_server_by_id(
@@ -1272,20 +1345,45 @@ class ContinuityMonitor:
         raw_tok_clean = raw_token.strip()
         token_enc = ""
         plain_tok = ""
+        old_server_tok_enc = str(old_entry.get("token_enc", "")).strip()
         if use_auth:
             if raw_tok_clean:
                 plain_tok = raw_tok_clean
-                token_enc = encrypt_token(plain_tok, key_path=self._remote_key_path())
+                token_enc = encrypt_token(
+                    plain_tok,
+                    key_path=self._remote_key_path(),
+                    mode=self.get_runtime_mode(),
+                    account_id=f"server:{new_id}",
+                )
             else:
-                prev_enc = str(old_entry.get("token_enc", "")).strip()
-                prev_plain = decrypt_token(prev_enc, key_path=self._remote_key_path()) if prev_enc else ""
+                prev_enc = old_server_tok_enc
+                prev_plain = self._decrypt_stored_token(prev_enc) if prev_enc else ""
                 if prev_plain:
                     plain_tok = prev_plain
-                    token_enc = prev_enc
+                    needs_rekey = (
+                        prev_enc.startswith("enc:v1:")
+                        or not prev_enc.startswith("enc:")
+                        or (new_id != old_id and prev_enc.startswith("enc:keyring:"))
+                    )
+                    if needs_rekey:
+                        token_enc = encrypt_token(
+                            plain_tok,
+                            key_path=self._remote_key_path(),
+                            mode=self.get_runtime_mode(),
+                            account_id=f"server:{new_id}",
+                        )
+                    else:
+                        token_enc = prev_enc
                 else:
                     generated_token = generate_bearer_token()
                     plain_tok = generated_token
-                    token_enc = encrypt_token(plain_tok, key_path=self._remote_key_path())
+                    token_enc = encrypt_token(
+                        plain_tok,
+                        key_path=self._remote_key_path(),
+                        mode=self.get_runtime_mode(),
+                        account_id=f"server:{new_id}",
+                    )
+        deferred_delete_tok = old_server_tok_enc if (old_server_tok_enc and old_server_tok_enc != token_enc) else ""
 
         if was_running:
             stopped = self.remote_manager.stop(old_id)
@@ -1333,6 +1431,9 @@ class ContinuityMonitor:
             self.config["remote_servers"] = servers
             self._persist()
 
+        if deferred_delete_tok:
+            delete_keyring_token(deferred_delete_tok)
+
         if was_running:
             return True, tr(lang, "srv_updated_restarted", host=clean_ip, port=port), generated_token
         return True, tr(lang, "srv_updated", detail=new_id), generated_token
@@ -1367,15 +1468,36 @@ class ContinuityMonitor:
         use_auth: bool,
         raw_token: str = "",
         name: str = "",
+        remember: bool = True,
     ) -> tuple[bool, str, dict[str, Any] | None]:
-        """Test GET /api/v1/status against the remote server and save encrypted credentials on success."""
+        """Test AEAD POST /api/v1/status against the remote server and save credentials according to remember/mode."""
         clean_host = host.strip()
         clean_name = name.strip()
         token = raw_token.strip()
+        key = (clean_host, int(port))
+        if use_auth and not token:
+            with self._lock:
+                token = self._session_tokens.get(key, "")
+        if use_auth and not token:
+            # Strict (host, port) match to prevent cross-host credential reuse.
+            for c in self.config.get("remote_clients") or []:
+                if (
+                    isinstance(c, dict)
+                    and str(c.get("host", "")).strip() == clean_host
+                    and int(c.get("port", 0)) == int(port)
+                    and c.get("token_enc")
+                ):
+                    token = self._decrypt_stored_token(str(c.get("token_enc", "")))
+                    break
         if use_auth and not token:
             prev_cfg = self.config.get("remote_client", {})
-            if isinstance(prev_cfg, dict) and prev_cfg.get("token_enc"):
-                token = decrypt_token(str(prev_cfg.get("token_enc", "")), key_path=self._remote_key_path())
+            if (
+                isinstance(prev_cfg, dict)
+                and str(prev_cfg.get("host", "")).strip() == clean_host
+                and int(prev_cfg.get("port", 0)) == int(port)
+                and prev_cfg.get("token_enc")
+            ):
+                token = self._decrypt_stored_token(str(prev_cfg.get("token_enc", "")))
         ok, err_key, detail, remote_snap = fetch_remote_status(clean_host, port, use_auth=use_auth, token=token)
         if not ok:
             if err_key == "cli_err_auth":
@@ -1384,7 +1506,45 @@ class ContinuityMonitor:
 
         r_hostname = str((remote_snap or {}).get("remote_hostname", ""))
         self.conn_logger.record("CLIENT_CONNECTED", clean_host, f"auth={'ON' if use_auth else 'OFF'}", hostname=r_hostname, server_ip=clean_host, server_port=port)
-        enc_tok = encrypt_token(token, key_path=self._remote_key_path()) if use_auth else ""
+        if use_auth and remember:
+            enc_tok = encrypt_token(
+                token,
+                key_path=self._remote_key_path(),
+                mode=self.get_runtime_mode(),
+                account_id=f"client:{clean_host}:{int(port)}",
+            )
+            with self._lock:
+                self._session_tokens.pop(key, None)
+        elif use_auth and not remember:
+            prev_cfg = self.config.get("remote_client") or {}
+            prev_stored = str(prev_cfg.get("token_enc", ""))
+            for c in self.config.get("remote_clients") or []:
+                if str(c.get("host", "")).strip() == clean_host and int(c.get("port", 0)) == int(port):
+                    delete_keyring_token(str(c.get("token_enc", "")))
+            if (
+                prev_stored
+                and str(prev_cfg.get("host", "")).strip() == clean_host
+                and int(prev_cfg.get("port", 0)) == int(port)
+            ):
+                delete_keyring_token(prev_stored)
+            enc_tok = ""
+            with self._lock:
+                self._session_tokens[key] = token
+        else:
+            prev_cfg = self.config.get("remote_client") or {}
+            prev_stored = str(prev_cfg.get("token_enc", ""))
+            for c in self.config.get("remote_clients") or []:
+                if str(c.get("host", "")).strip() == clean_host and int(c.get("port", 0)) == int(port):
+                    delete_keyring_token(str(c.get("token_enc", "")))
+            if (
+                prev_stored
+                and str(prev_cfg.get("host", "")).strip() == clean_host
+                and int(prev_cfg.get("port", 0)) == int(port)
+            ):
+                delete_keyring_token(prev_stored)
+            enc_tok = ""
+            with self._lock:
+                self._session_tokens.pop(key, None)
         with self._lock:
             self.config["remote_client"] = {
                 "enabled": True,
@@ -1392,6 +1552,7 @@ class ContinuityMonitor:
                 "port": int(port),
                 "name": clean_name,
                 "use_auth": bool(use_auth),
+                "remember": bool(remember),
                 "token_enc": enc_tok,
             }
             clients = list(self.config.get("remote_clients") or [])
@@ -1404,6 +1565,7 @@ class ContinuityMonitor:
                         "port": int(port),
                         "name": eff_name,
                         "use_auth": bool(use_auth),
+                        "remember": bool(remember),
                         "token_enc": enc_tok,
                     }
                     updated = True
@@ -1414,6 +1576,7 @@ class ContinuityMonitor:
                     "port": int(port),
                     "name": clean_name,
                     "use_auth": bool(use_auth),
+                    "remember": bool(remember),
                     "token_enc": enc_tok,
                 })
             self.config["remote_clients"] = clients
@@ -1423,15 +1586,25 @@ class ContinuityMonitor:
 
     def disconnect_remote_client(self, host: str = "", port: int = 0) -> str:
         """Disable/remove a remote client connection (or all if host is empty) and persist state."""
+        removed_tokens: list[str] = []
         with self._lock:
             cli_cfg = dict(self.config.get("remote_client") or {})
             old_host = host or str(cli_cfg.get("host", "")).strip()
             old_port = port or int(cli_cfg.get("port", 8787))
             clients = list(self.config.get("remote_clients") or [])
             if host:
+                for c in clients:
+                    if c.get("host") == host and int(c.get("port", 0)) == int(port):
+                        removed_tokens.append(str(c.get("token_enc", "")))
+                if str(cli_cfg.get("host", "")).strip() == host and int(cli_cfg.get("port", 0) or 0) == int(port):
+                    removed_tokens.append(str(cli_cfg.get("token_enc", "")))
                 clients = [c for c in clients if not (c.get("host") == host and int(c.get("port", 0)) == int(port))]
+                self._session_tokens.pop((host, int(port)), None)
             else:
+                removed_tokens.extend(str(c.get("token_enc", "")) for c in clients)
+                removed_tokens.append(str(cli_cfg.get("token_enc", "")))
                 clients = []
+                self._session_tokens.clear()
             self.config["remote_clients"] = clients
             if clients:
                 nxt = clients[-1]
@@ -1439,14 +1612,19 @@ class ContinuityMonitor:
                     "enabled": True,
                     "host": nxt["host"],
                     "port": nxt["port"],
+                    "name": str(nxt.get("name", "")).strip(),
                     "use_auth": bool(nxt.get("use_auth", True)),
+                    "remember": bool(nxt.get("remember", bool(str(nxt.get("token_enc", "")).strip()))),
                     "token_enc": str(nxt.get("token_enc", "")),
                 }
             else:
                 cli_cfg["enabled"] = False
+                cli_cfg["token_enc"] = ""
                 self.config["remote_client"] = cli_cfg
             self._persist()
             lang = self.language
+        for te in removed_tokens:
+            delete_keyring_token(te)
         if old_host:
             self.conn_logger.record("CLIENT_DISCONNECTED", old_host, "", server_ip=old_host, server_port=old_port)
         return tr(lang, "cli_disconnected")
@@ -1460,13 +1638,19 @@ class ContinuityMonitor:
                 if isinstance(cli_cfg, dict) and cli_cfg.get("enabled") and cli_cfg.get("host"):
                     raw_list = [cli_cfg]
         out: list[tuple[str, int, bool, str]] = []
-        kp = self._remote_key_path()
         for item in raw_list:
             h = str(item.get("host", "")).strip()
             p = int(item.get("port", 8787))
             ua = bool(item.get("use_auth", True))
             te = str(item.get("token_enc", ""))
-            tok = decrypt_token(te, key_path=kp) if (ua and te) else ""
+            if ua:
+                if te:
+                    tok = self._decrypt_stored_token(te)
+                else:
+                    with self._lock:
+                        tok = self._session_tokens.get((h, p), "")
+            else:
+                tok = ""
             if h:
                 out.append((h, p, ua, tok))
         return out
@@ -1493,7 +1677,14 @@ class ContinuityMonitor:
             port = int(cli_cfg.get("port", 8787))
             use_auth = bool(cli_cfg.get("use_auth", True))
             token_enc = str(cli_cfg.get("token_enc", ""))
-        token = decrypt_token(token_enc, key_path=self._remote_key_path()) if (use_auth and token_enc) else ""
+        if use_auth:
+            if token_enc:
+                token = self._decrypt_stored_token(token_enc)
+            else:
+                with self._lock:
+                    token = self._session_tokens.get((host, port), "")
+        else:
+            token = ""
         return enabled, host, port, use_auth, token
 
     def cycle_language(self) -> str:
@@ -1564,6 +1755,7 @@ class ContinuityMonitor:
                 "vpn_mode": bool(self.config.get("vpn_mode", False)),
                 "temp_default_active": self._temp_default_routing,
                 "vpn_redirected": self._vpn_redirected,
+                "iface_fallback_missing": list(self._fallback_missing_interfaces),
                 "profile": get_active_profile(self.config),
                 "language": self.language,
                 "flash": flash,

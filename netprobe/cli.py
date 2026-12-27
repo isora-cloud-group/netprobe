@@ -50,7 +50,19 @@ def _confirm_prompt(prompt: str, cli_lang: str) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point for netprobe."""
+    """Parse CLI arguments and dispatch Netprobe commands or launch the Textual TUI.
+
+    Supports single-cycle probing (``--once``), AST/bytecode audit (``--audit``),
+    background daemon lifecycle (``--daemon``, ``--attach``, ``--stop-daemon``),
+    user-space installation (``--install``, ``--uninstall``, ``--install-status``),
+    and unattended sysadmin provisioning (``--autoinstall``, ``--overwrite-config``).
+
+    Args:
+        argv: Optional argument list (defaults to ``sys.argv[1:]`` when ``None``).
+
+    Returns:
+        Process exit code (``0`` on success, non-zero on validation or runtime failure).
+    """
     base = get_base_dir()
     data_dir = get_data_dir(base)
     mig_warnings = migrate_legacy_runtime_data(base, data_dir)
@@ -104,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--install",
         action="store_true",
-        help="Install or update Netprobe in user space (backs up prior version to backups/)",
+        help="Install or update Netprobe in user space (backs up prior version to releases/)",
     )
     parser.add_argument(
         "--uninstall",
@@ -138,6 +150,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Stop the running background monitoring daemon and exit",
     )
+    parser.add_argument(
+        "--autoinstall",
+        dest="autoinstall_file",
+        type=Path,
+        metavar="FILE",
+        help="Apply an unattended autoinstall seed file (JSON/YAML) to data/config.json and exit",
+    )
+    parser.add_argument(
+        "--overwrite-config",
+        action="store_true",
+        help="With --autoinstall, overwrite/merge into an existing data/config.json (logs/ is preserved)",
+    )
     parser.add_argument("--version", action="version", version=f"netprobe {VERSION}")
     args = parser.parse_args(argv)
     cli_lang = resolve_language(args.lang) if args.lang is not None else detect_system_language()
@@ -146,6 +170,20 @@ def main(argv: list[str] | None = None) -> int:
         from netprobe.audit import emit_windows_version_info
 
         return emit_windows_version_info(args.version_info_path)
+    if args.autoinstall_file is not None:
+        from netprobe.core.autoinstall import apply_autoinstall
+
+        try:
+            _st, msg = apply_autoinstall(
+                args.autoinstall_file,
+                config_path=args.config if args.config != (data_dir / CONFIG_FILENAME) else None,
+                overwrite_config=bool(args.overwrite_config),
+            )
+        except Exception as exc:
+            print(f"[FAIL] {exc}")
+            return 1
+        print(msg)
+        return 0
     if args.audit:
         from netprobe.audit import run_audit
 

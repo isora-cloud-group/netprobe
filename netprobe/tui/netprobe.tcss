@@ -318,28 +318,71 @@ ModalScreen {
 }
 
 .modal-box {
-    width: auto;
-    min-width: 60;
-    max-width: 92%;
-    height: auto;
+    layout: vertical;
+    width: 96%;
+    max-width: 160;
+    height: 90%;
     max-height: 92%;
-    overflow-y: auto;
+    overflow-y: hidden;
     background: $np-modal-bg;
     border: round $np-accent;
     padding: 1 2;
 }
 
-.modal-box.modal-wide {
-    width: 96%;
-    max-width: 160;
-    height: 90%;
-    overflow-y: hidden;
+.modal-body {
+    width: 100%;
+    height: 1fr;
+    overflow-y: auto;
+    align: center middle;
+    padding: 0;
 }
 
-.modal-box.modal-narrow {
-    width: auto;
-    min-width: 58;
-    max-width: 94%;
+.modal-body > .form-row,
+.modal-body > .info-card,
+.modal-body > .ifaces-legend,
+.modal-body > .modal-hint,
+.modal-body > .modal-error {
+    width: 100%;
+    height: auto;
+}
+
+.modal-box DataTable,
+.modal-table {
+    width: 100%;
+    height: 1fr;
+    min-height: 6;
+}
+
+.info-card {
+    width: 100%;
+    height: auto;
+    border: round $np-border-subtle;
+    background: $np-modal-bg-alt;
+    padding: 1 2;
+    margin-bottom: 1;
+}
+
+.info-card-title {
+    width: 100%;
+    height: auto;
+    color: $np-accent;
+    text-style: bold;
+}
+
+.info-card-body {
+    width: 100%;
+    height: auto;
+    color: $np-fg;
+}
+
+.ifaces-legend {
+    width: 100%;
+    height: auto;
+    border: round $np-border-subtle;
+    background: $np-modal-bg-alt;
+    color: $np-muted;
+    padding: 1 2;
+    margin-top: 1;
 }
 
 .loading-modal-box {
@@ -366,54 +409,9 @@ ModalScreen {
     color: $np-fg;
 }
 
-.modal-box.modal-actions {
-    width: auto;
-    min-width: 48;
-    max-width: 90%;
-    height: auto;
-    border: round $np-accent;
-    background: $np-modal-bg;
-    padding: 1 2;
-}
-
-.action-menu-list {
-    width: 100%;
-    height: auto;
-    margin: 1 0 0 0;
-}
-
-.action-menu-btn {
-    width: 100%;
-    height: 1;
-    border: none;
-    background: transparent;
-    color: $np-fg;
-    text-align: left;
-    content-align: left middle;
-    padding: 0 1;
-}
-
-.action-menu-btn:hover {
-    background: $np-hover-bg;
-}
-
-.action-menu-btn:focus {
-    background: $np-focus-bg;
-    color: $np-focus-fg;
-    text-style: bold;
-}
-
-.modal-box.modal-ifaces {
-    width: 92%;
-    max-width: 118;
-    height: auto;
-    padding: 1 2 0 2;
-}
-
 .modal-ifaces #ifaces-sel {
-    height: auto;
-    min-height: 3;
-    max-height: 16;
+    height: 1fr;
+    min-height: 6;
 }
 
 .modal-ifaces #iface-error {
@@ -425,18 +423,35 @@ ModalScreen {
     padding-top: 0;
 }
 
-#ifaces-footer {
+#ifaces-footer,
+.modal-footer-dock {
+    dock: bottom;
     width: 100%;
     height: auto;
     margin-top: 1;
     border-top: solid $np-border;
     padding-top: 1;
-    padding-bottom: 1;
+    padding-bottom: 0;
+}
+
+#ifaces-footer > .modal-btn-bar,
+.modal-footer-dock > .modal-btn-bar {
+    dock: none;
+    border-top: none;
+    margin-top: 0;
+    padding-top: 0;
+}
+
+#ifaces-footer > .modal-btn-bar.modal-btn-row-bottom,
+.modal-footer-dock > .modal-btn-bar.modal-btn-row-bottom {
+    margin-top: 1;
 }
 
 .modal-title {
+    dock: top;
     width: 100%;
-    height: 2;
+    height: auto;
+    min-height: 2;
     color: $np-accent;
     text-style: bold;
     border-bottom: solid $np-border;
@@ -472,13 +487,41 @@ ModalScreen {
 }
 
 .modal-btn-bar {
-    width: auto;
-    min-width: 100%;
+    dock: bottom;
+    width: 100%;
     height: auto;
     align: center middle;
     margin-top: 1;
     border-top: solid $np-border;
     padding-top: 1;
+}
+
+.action-menu-list {
+    width: 100%;
+    height: 1fr;
+    overflow-y: auto;
+    margin: 1 0 0 0;
+}
+
+.action-menu-btn {
+    width: 100%;
+    height: 1;
+    border: none;
+    background: transparent;
+    color: $np-fg;
+    text-align: left;
+    content-align: left middle;
+    padding: 0 1;
+}
+
+.action-menu-btn:hover {
+    background: $np-hover-bg;
+}
+
+.action-menu-btn:focus {
+    background: $np-focus-bg;
+    color: $np-focus-fg;
+    text-style: bold;
 }
 
 .modal-btn-bar.modal-btn-row-top {
@@ -494,9 +537,11 @@ ModalScreen {
 }
 
 .modal-btn {
-    margin: 0 1;
+    width: auto;
+    margin: 0 2;
     min-width: 1;
-    height: 1;
+    height: auto;
+    min-height: 1;
     border: none;
     background: $np-btn-bg;
     color: $np-fg;
@@ -540,6 +585,22 @@ ModalScreen {
     text-style: bold;
 }
 
+.modal-title-warn {
+    color: $np-warn;
+}
+
+.modal-btn.btn-warn {
+    background: #6b5300;
+    color: #fff8dc;
+}
+
+.modal-btn.btn-warn:hover,
+.modal-btn.btn-warn:focus {
+    background: #8a6d00;
+    color: #ffffff;
+    text-style: bold;
+}
+
 .form-row {
     width: 100%;
     height: auto;
@@ -550,6 +611,7 @@ ModalScreen {
 
 .form-label {
     width: 24;
+    height: auto;
     color: $np-muted;
 }
 
@@ -571,7 +633,8 @@ ModalScreen {
 
 .form-toggle-btn {
     width: 1fr;
-    height: 1;
+    height: auto;
+    min-height: 1;
     border: none;
     background: $np-btn-bg;
     color: $np-fg;
@@ -593,7 +656,7 @@ ModalScreen {
 
 .inline-info-btn {
     width: auto;
-    min-width: 3;
+    min-width: 5;
     height: 1;
     border: none;
     background: transparent;
@@ -609,8 +672,10 @@ ModalScreen {
 }
 
 .form-checkbox {
-    width: 1fr;
-    height: 1;
+    width: auto;
+    min-width: 30;
+    height: auto;
+    min-height: 1;
     border: none;
     background: $np-btn-bg;
     color: $np-fg;

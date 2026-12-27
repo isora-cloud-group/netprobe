@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [2.0.0] - 2026-12-27
+
+### Breaking Changes
+- **Encrypted Client/Server Transit Protocol (`HKDF-SHA256` + `AES-256-GCM`):** Authenticated remote monitoring now uses `POST /api/v1/status` with AEAD-encrypted JSON envelopes (`v: 2`, 12-byte random nonces, Base64 ciphertext, direction-bound AAD, ±30 s UTC `_ts` anti-replay, and bounded `(nonce, _jti)` replay protection). Plaintext `GET /api/v1/status` with `Authorization: Bearer` headers is rejected with `HTTP 401`. Clients and servers must both run `v2.0.0+` when authentication is enabled.
+- **Strict At-Rest Token Matrix (`netprobe/core/crypto.py`):** Saved tokens are stored using explicit v2 backend prefixes (`enc:dpapi:`, `enc:keyring:`, `enc:mid:`, `enc:portable:`) with anti-downgrade enforcement. Legacy `enc:v1:` tokens remain readable and are automatically migrated to v2 when re-saved.
+- **New Runtime Dependencies:** Added `cryptography>=43.0.0` and `keyring>=25.0.0` to `pyproject.toml`, `uv.lock`, and `requirements.txt`.
+
+### Added
+- **Multiplatform At-Rest Credential Encryption (`netprobe/core/crypto.py`):** Windows DPAPI (`CryptProtectData`/`CryptUnprotectData`), macOS/Linux GUI `keyring`, Linux headless `AES-256-GCM` bound to `data/.netprobe.key` + `/etc/machine-id` (`chmod 0600`), and graceful `sec_machine_mismatch` handling (in-memory invalidation + localized warning without crashing).
+- **Portable vs. Installed Mode Separation & `Remember token` Flow (`netprobe/tui/modals.py`, `netprobe/core/engine.py`):** Added `get_runtime_mode()`, `Remember token (Yes/No)` checkbox (secure default `No` — RAM-only token, destination saved), `RememberHelpModal` (`ⓘ`), and `PortableTokenWarningModal` (safe default focus on `Cancel`) when persisting tokens in Portable Mode.
+- **Non-Destructive Network Interface Fallback (`netprobe/core/interfaces.py`, `netprobe/core/engine.py`):** Added `resolve_configured_interfaces_with_fallback()` so missing or hot-unplugged sole configured interfaces fall back in memory to `Default(OS)` with a discreet status notice without overwriting `data/config.json`, restoring automatically if the adapter returns.
+- **Unattended Sysadmin Deployment & Autoinstall Seed (`netprobe/core/autoinstall.py`, `packaging/netprobe.wxs`, `docs/DEPLOYMENT.md`):**
+  - Standardized MSI properties: `AUTOINSTALL_CONFIG` (local & UNC network paths), `OVERWRITE_CONFIG=0|1`, `ADD_PATH=1|0` (with `Guid="*"` so `MajorUpgrade` never drops `PATH`), `DESKTOPSHORTCUT=0|1`, `STARTMENU=1|0`, and `INSTALLFOLDER`.
+  - CLI flags `--autoinstall <FILE>` and `--overwrite-config` (provisioning tokens with `"remember": true` are encrypted immediately via OS vault).
+- **Clean-Build Packaging Script (`packaging/build_msi.ps1`):** Purges `build/`, `dist/`, `staging/`, `releases/`, and `__pycache__/` before compiling `Netprobe-Setup.msi` and `Netprobe-v2.0.0-win64-portable.zip`.
+- **Security & Autoinstall Test Suite (`tests/test_security_v2.py`):** Added 28 tests covering AEAD transit, replay/bit-flip/DoS rejection, multiplatform at-rest backends, anti-downgrade, `Remember` flow, machine-binding mismatch, interface fallback, and autoinstall seed encryption/overwrite rules.
+
+### Changed
+- **Full-Purge MSI Upgrade Behavior (`packaging/netprobe.wxs`):** Configured `ProductCode="*"`, `MajorUpgrade Schedule="afterInstallInitialize" AllowDowngrades="yes"`, automatic termination of active `netprobe.exe` (`<util:CloseApplication>`) and `runtime\`/`venv` Python processes, full purge of prior engine/environment without historical backup folders, and strict preservation of `data/` and `logs/`.
+- **Unified Full-Screen Modal Layout & Markup-Safe Rendering (`netprobe/tui/netprobe.tcss`, `netprobe/tui/modals.py`, `netprobe/tui/textual_app.py`):** Standardized all secondary screens to `dock: top` header + `1fr` scrollable centered body + `dock: bottom` footer (`100%` width `DataTable` and help legends, consistent button spacing, `markup=False` on 111 literal-text `Static` widgets so `[Esc]`, `[WAN]`, `[LAN]`, `[N]`, etc. render intact), plus clearer help cards in `RunModeModal`, `InterfacesModal`, and `ClientConnectModal`.
+- **Version & Documentation Alignment (`2.0.0`):** Updated `pyproject.toml`, `netprobe/models.py`, `packaging/netprobe.wxs`, `README.md`, `SECURITY.md`, `docs/USER_MANUAL.md`, `docs/DEPLOYMENT.md`, and `CLAUDE.md`.
+
 ## [1.9.0] - 2026-12-26
 
 ### Added

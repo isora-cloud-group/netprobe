@@ -282,6 +282,27 @@ def resolve_configured_interfaces(
     return resolved if resolved else [("default", NetworkInterface(name="default"))]
 
 
+def resolve_configured_interfaces_with_fallback(
+    specs: list[str],
+    discovered: list[NetworkInterface],
+) -> tuple[list[tuple[str, NetworkInterface]], list[str]]:
+    """Resolve configured interfaces, falling back in-memory to OS default when none exist.
+
+    Returns (resolved_contexts, missing_interface_names).
+    Partial multi-NIC disconnects are preserved so per-NIC outage alerts still fire.
+    """
+    cleaned = [s.strip() for s in specs if s.strip()]
+    if not cleaned or [s.lower() for s in cleaned] == ["default"]:
+        return [("default", NetworkInterface(name="default"))], []
+
+    resolved = resolve_configured_interfaces(cleaned, discovered)
+    explicit_tokens = [s for s in cleaned if s.lower() not in ("default", "wan", "all-wan", "auto-wan", "all")]
+    if explicit_tokens and all((not iface.connected) and iface.name != "default" for _sp, iface in resolved):
+        missing = [iface.name for _sp, iface in resolved]
+        return [("default", NetworkInterface(name="default"))], missing
+    return resolved, []
+
+
 def _apply_socket_interface_binding(sock: socket.socket, iface: NetworkInterface) -> None:
     """Bind a socket to a specific local adapter on Windows (IP_UNICAST_IF) or Linux."""
     if sys.platform == "win32" and iface.if_index > 0:

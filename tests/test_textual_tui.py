@@ -920,7 +920,7 @@ def test_remote_token_encryption_bind_conflict_and_auth_endpoints(tmp_path: Path
     key_p = tmp_path / ".netprobe.key"
     secret = "my-super-secret-token-123"
     enc = encrypt_token(secret, key_path=key_p)
-    assert enc.startswith("enc:v1:")
+    assert enc.startswith(("enc:dpapi:", "enc:keyring:", "enc:mid:", "enc:portable:"))
     assert secret not in enc
     assert decrypt_token(enc, key_path=key_p) == secret
     assert decrypt_token(enc[:-4] + "AAAA", key_path=key_p) == ""
@@ -940,7 +940,7 @@ def test_remote_token_encryption_bind_conflict_and_auth_endpoints(tmp_path: Path
     # Plaintext token must NOT exist in config.json
     raw_cfg = (tmp_path / "srv" / "config.json").read_text(encoding="utf-8")
     assert gen_tok not in raw_cfg
-    assert "enc:v1:" in raw_cfg
+    assert any(p in raw_cfg for p in ("enc:dpapi:", "enc:keyring:", "enc:mid:", "enc:portable:"))
 
     # Bind / network conflict detection on the active port
     ok_bind, err_key, _ = validate_server_bind("127.0.0.1", port)
@@ -1865,7 +1865,7 @@ def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
     p3, removed = remove_from_path_string(p1, r"C:\Users\me\AppData\Local\Netprobe\bin", sep=";", case_insensitive=True)
     assert removed is True and p3 == raw
 
-    # 2) Install -> backup to backups/v1.4.0 -> timestamped backup -> clean uninstall preserving data/
+    # 2) Install -> backup to releases/v1.4.0 -> timestamped backup -> clean uninstall preserving data/
     src_dir = tmp_path / "downloads" / "netprobe"
     (src_dir / "netprobe").mkdir(parents=True)
     (src_dir / "netprobe" / "__init__.py").write_text("# netprobe", encoding="utf-8")
@@ -1887,12 +1887,12 @@ def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
 
     res1 = install_netprobe(source_dir=src_dir, install_dir=inst_dir, home=tmp_path, create_venv=False, modify_path=False)
     assert res1["ok"] is True
-    assert (inst_dir / "backups" / "v1.4.0").is_dir()
+    assert (inst_dir / "releases" / "v1.4.0").is_dir()
     assert (src_dir / "netprobe" / "__init__.py").is_file()  # source copied, not moved
     assert hist_file.read_text(encoding="utf-8") == '{"event":"TEST"}\n'
     assert cfg_file.read_text(encoding="utf-8") == '{"language":"es"}\n'
 
-    # Second replacement with same old version creates timestamped backups/v1.6.0_YYYYMMDD_HHMMSS
+    # Second replacement with same old version creates timestamped releases/v1.6.0_YYYYMMDD_HHMMSS
     fixed_dt = datetime(2026, 12, 26, 10, 30, 0)
     res2 = install_netprobe(
         source_dir=src_dir,
@@ -2412,7 +2412,7 @@ def test_daemon_client_monitor_full_parity_and_security_hardening(tmp_path: Path
     assert (inst_dir / "marker.txt").is_file()
 
     bkp = backup_existing_installation(inst_dir, "../../evil")
-    assert bkp.resolve().parent == (inst_dir / "backups").resolve()
+    assert bkp.resolve().parent == (inst_dir / "releases").resolve()
     assert (bkp / "marker.txt").is_file()
 
     # 3. Live DaemonClientMonitor TUI test: pressing 'r' falls back to 'k' -> ClientConnectModal + set_config normalization

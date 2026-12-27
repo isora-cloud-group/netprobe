@@ -7,9 +7,10 @@ __pycache__/
 .venv/
 venv/
 
-# PyInstaller
+# PyInstaller / Packaging outputs
 build/
 dist/
+releases/
 *.spec
 
 # Runtime data (centralized) & legacy root files
