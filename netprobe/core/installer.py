@@ -82,18 +82,100 @@ def get_launcher_path(
     return bdir / ("netprobe.cmd" if win else "netprobe")
 
 
+def _win_msi_install_dirs() -> list[Path]:
+    """Return active Windows MSI / per-user WixAppFolder install directories if present."""
+    if os.name != "nt":
+        return []
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        s = raw.strip().strip('"').rstrip("\\/")
+        if not s:
+            return
+        try:
+            p = Path(s).resolve()
+        except OSError:
+            return
+        key = str(p).lower()
+        if key not in seen and p.is_dir():
+            seen.add(key)
+            candidates.append(p)
+
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, r"Software\SandraPuerto\Netprobe") as k:
+                    val, _ = winreg.QueryValueEx(k, "InstallLocation")
+                    if isinstance(val, str):
+                        _add(val)
+            except OSError:
+                pass
+            try:
+                with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Uninstall") as uk:
+                    idx = 0
+                    while True:
+                        try:
+                            sub_name = winreg.EnumKey(uk, idx)
+                            idx += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(uk, sub_name) as sk:
+                                dname, _ = winreg.QueryValueEx(sk, "DisplayName")
+                                if str(dname).strip() == "Netprobe":
+                                    iloc, _ = winreg.QueryValueEx(sk, "InstallLocation")
+                                    if isinstance(iloc, str):
+                                        _add(iloc)
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+    la = os.environ.get("LOCALAPPDATA", "").strip()
+    if la:
+        wix_per_user = Path(la) / "Apps" / "Netprobe"
+        if (wix_per_user / "netprobe").is_dir() and (wix_per_user / "bin" / "netprobe.cmd").is_file():
+            _add(str(wix_per_user))
+    return candidates
+
+
 def is_installed_runtime(
     base_dir: Path | None = None,
     install_dir: Path | None = None,
 ) -> bool:
-    """Return True when the currently running process lives inside the fixed user install directory."""
+    """Return True when the currently running process lives inside a user-space or MSI install directory."""
     cur = (base_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir()).resolve()
     try:
         cur.relative_to(inst)
         return True
     except ValueError:
-        return False
+        pass
+    if install_dir is None and os.name == "nt":
+        if _is_under_program_files(cur):
+            return True
+        if (cur / "netprobe.ico").is_file() and (cur / "netprobe").is_dir():
+            return True
+        for msi_dir in _win_msi_install_dirs():
+            try:
+                cur.relative_to(msi_dir)
+                return True
+            except ValueError:
+                continue
+    return False
+
+
+def get_runtime_mode(
+    base_dir: Path | None = None,
+    install_dir: Path | None = None,
+) -> str:
+    """Return 'installed' when running from user-space install, MSI dir, or Program Files, else 'portable'."""
+    return "installed" if is_installed_runtime(base_dir, install_dir) else "portable"
 
 
 def _is_under_program_files(path: Path) -> bool:
@@ -120,9 +202,9 @@ def get_data_dir(
     """
     cur = (base_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir()).resolve()
-    if is_installed_runtime(cur, inst):
-        return inst / "data"
     if os.name == "nt" and _is_under_program_files(cur):
+        return inst / "data"
+    if install_dir is not None and is_installed_runtime(cur, inst):
         return inst / "data"
     candidate = cur / "data"
     try:
@@ -152,6 +234,11 @@ def migrate_legacy_runtime_data(base_dir: Path, data_dir: Path) -> list[str]:
         if old_f.is_file() and not new_f.exists():
             try:
                 shutil.move(str(old_f), str(new_f))
+                if fname == ".netprobe.key" and os.name != "nt":
+                    try:
+                        os.chmod(new_f, 0o600)
+                    except OSError:
+                        pass
             except OSError as exc:
                 warnings.append(f"Could not migrate {fname} to {new_f}: {exc}")
 
@@ -388,22 +475,44 @@ def get_install_status(
     """Return current mode ('portable'|'installed'), install path, version, PATH status, and data path."""
     cur = (base_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir(home=home)).resolve()
-    bdir = get_bin_dir(inst, home=home)
-    launcher = get_launcher_path(inst, home=home)
-    installed = has_existing_installation(inst)
-    inst_ver = read_installed_version(inst) if installed else ""
-    mode = "installed" if is_installed_runtime(cur, inst) else "portable"
-    data_dir = get_data_dir(cur, inst)
+    mode = "installed" if is_installed_runtime(cur, install_dir=install_dir) else "portable"
+    eff_inst = inst
+    if install_dir is None and os.name == "nt":
+        if mode == "installed":
+            try:
+                cur.relative_to(inst)
+            except ValueError:
+                eff_inst = cur
+        elif not has_existing_installation(inst):
+            msi_dirs = _win_msi_install_dirs()
+            if msi_dirs:
+                eff_inst = msi_dirs[0]
+
+    bdir = get_bin_dir(eff_inst, home=home)
+    launcher = get_launcher_path(eff_inst, home=home)
+    installed = has_existing_installation(eff_inst) or (mode == "installed")
+    inst_ver = read_installed_version(eff_inst) if installed else ""
+    if mode == "installed" and not inst_ver:
+        inst_ver = VERSION
+    data_dir = get_data_dir(cur, install_dir)
+    path_ok = is_bin_in_user_path(bdir, home=home)
+    if not path_ok and os.name == "nt":
+        norm_b = normalize_path_entry(str(bdir), case_insensitive=True)
+        path_ok = any(
+            normalize_path_entry(p, case_insensitive=True) == norm_b
+            for p in os.environ.get("PATH", "").split(os.pathsep)
+            if p.strip()
+        )
     return {
         "mode": mode,
         "base_dir": str(cur),
-        "install_dir": str(inst),
+        "install_dir": str(eff_inst),
         "bin_dir": str(bdir),
         "launcher_path": str(launcher),
         "installed": installed,
         "installed_version": inst_ver,
         "current_version": VERSION,
-        "path_registered": is_bin_in_user_path(bdir, home=home),
+        "path_registered": path_ok,
         "data_dir": str(data_dir),
     }
 
@@ -414,17 +523,17 @@ def backup_existing_installation(
     *,
     now_fn: Callable[[], datetime] = datetime.now,
 ) -> Path:
-    """Move only previous program/binary/venv files to backups/v{old}, preserving data/, logs/, config.json."""
-    backups_root = install_dir / "backups"
-    backups_root.mkdir(parents=True, exist_ok=True)
+    """Move only previous program/binary/venv files to releases/v{old}, preserving data/, logs/, config.json."""
+    releases_root = install_dir / "releases"
+    releases_root.mkdir(parents=True, exist_ok=True)
     safe_ver = re.sub(r"[^A-Za-z0-9._-]", "_", old_version or "unknown").strip("._") or "unknown"
     tag = f"v{safe_ver}"
-    backup_dir = backups_root / tag
+    backup_dir = releases_root / tag
     if backup_dir.exists():
-        backup_dir = backups_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
+        backup_dir = releases_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
     backup_dir.mkdir(parents=True, exist_ok=True)
 
-    preserve = {"data", "backups", "releases"}
+    preserve = {"data", "releases", "backups"}
     for child in list(install_dir.iterdir()):
         if child.name in preserve:
             continue
@@ -467,7 +576,9 @@ def _write_launchers(
         if win:
             launcher.write_text(f'@echo off\r\n"{target_exe}" %*\r\n', encoding="utf-8")
         else:
-            launcher.write_text(f'#!/usr/bin/env sh\nexec "{target_exe}" "$@"\n', encoding="utf-8")
+            import shlex
+
+            launcher.write_text(f'#!/usr/bin/env sh\nexec {shlex.quote(str(target_exe))} "$@"\n', encoding="utf-8")
             launcher.chmod(0o755)
         return launcher
 
@@ -480,11 +591,13 @@ def _write_launchers(
             encoding="utf-8",
         )
     else:
+        import shlex
+
         py_exe = install_dir / ".venv" / "bin" / "python"
         if not py_exe.exists():
             py_exe = Path(sys.executable)
         launcher.write_text(
-            f'#!/usr/bin/env sh\nexport PYTHONPATH="{install_dir}"\nexec "{py_exe}" -m netprobe "$@"\n',
+            f'#!/usr/bin/env sh\nexport PYTHONPATH={shlex.quote(str(install_dir))}\nexec {shlex.quote(str(py_exe))} -m netprobe "$@"\n',
             encoding="utf-8",
         )
         launcher.chmod(0o755)
@@ -555,9 +668,10 @@ def _find_active_install_pids(install_dir: Path) -> list[int]:
                     pid = int(row.get("ProcessId") or 0)
                     if pid <= 0 or pid in self_pids:
                         continue
-                    exe = str(row.get("ExecutablePath") or "").lower()
-                    cmd = str(row.get("CommandLine") or "").lower()
-                    if inst_norm in exe or inst_norm in cmd:
+                    exe = str(row.get("ExecutablePath") or "").lower().replace("/", "\\")
+                    cmd = str(row.get("CommandLine") or "").lower().replace("/", "\\")
+                    prefix = inst_norm.rstrip("\\/") + "\\"
+                    if (exe == inst_norm or exe.startswith(prefix)) or (prefix in cmd and "netprobe" in cmd):
                         found.append(pid)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
@@ -571,7 +685,9 @@ def _find_active_install_pids(install_dir: Path) -> list[int]:
                 pid = int(parts[0])
                 if pid <= 0 or pid in self_pids:
                     continue
-                if inst_norm in parts[1].lower():
+                prefix = inst_norm.rstrip("/") + "/"
+                args_low = parts[1].lower()
+                if prefix in args_low and "netprobe" in args_low:
                     found.append(pid)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
@@ -632,6 +748,70 @@ def _terminate_active_netprobe_processes(install_dir: Path, source_dir: Path | N
     return killed
 
 
+def _win_uninstall_existing_packages() -> list[str]:
+    """Uninstall any pre-existing Windows MSI / Inno Setup Netprobe registrations silently."""
+    if os.name != "nt":
+        return []
+    removed: list[str] = []
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        hives = (
+            winreg.HKEY_CURRENT_USER,
+            winreg.HKEY_LOCAL_MACHINE,
+        )
+        subkeys = (
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        )
+        cmds: list[tuple[str, list[str]]] = []
+        seen_cmds: set[str] = set()
+        for hive in hives:
+            for sub in subkeys:
+                try:
+                    with winreg.OpenKey(hive, sub) as uk:
+                        idx = 0
+                        while True:
+                            try:
+                                item_key = winreg.EnumKey(uk, idx)
+                                idx += 1
+                            except OSError:
+                                break
+                            try:
+                                with winreg.OpenKey(uk, item_key) as sk:
+                                    dname, _ = winreg.QueryValueEx(sk, "DisplayName")
+                                    if "netprobe" not in str(dname).lower():
+                                        continue
+                                    ustr, _ = winreg.QueryValueEx(sk, "UninstallString")
+                                    u = str(ustr or "").strip()
+                                    if not u:
+                                        continue
+                                    m = re.search(r"\{[0-9A-Fa-f-]{36}\}", u)
+                                    if "msiexec" in u.lower() and m:
+                                        guid = m.group(0)
+                                        if guid not in seen_cmds:
+                                            seen_cmds.add(guid)
+                                            cmds.append((guid, ["msiexec.exe", "/x", guid, "/qn", "/norestart"]))
+                                    elif u.lower().strip('"').endswith(".exe") and Path(u.strip('"')).is_file():
+                                        exe_p = u.strip('"')
+                                        if exe_p.lower() not in seen_cmds:
+                                            seen_cmds.add(exe_p.lower())
+                                            cmds.append((exe_p, [exe_p, "/VERYSILENT", "/NORESTART"]))
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        for label, cmd in cmds:
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+                removed.append(label)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    except Exception:
+        pass
+    return removed
+
+
 def install_netprobe(
     *,
     source_dir: Path | None = None,
@@ -641,7 +821,7 @@ def install_netprobe(
     modify_path: bool = True,
     now_fn: Callable[[], datetime] = datetime.now,
 ) -> dict[str, Any]:
-    """Copy Netprobe to user-space install_dir, backing up any prior install to backups/v{old}."""
+    """Copy Netprobe to user-space install_dir, backing up any prior install to releases/v{old}."""
     src = (source_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir(home=home)).resolve()
     if src == inst:
@@ -652,6 +832,8 @@ def install_netprobe(
     backup_dir: Path | None = None
     old_ver = ""
     killed_pids = _terminate_active_netprobe_processes(inst, src)
+    if install_dir is None and home is None:
+        _win_uninstall_existing_packages()
     if has_existing_installation(inst):
         old_ver = read_installed_version(inst) or "unknown"
         backup_dir = backup_existing_installation(inst, old_ver, now_fn=now_fn)
@@ -710,7 +892,7 @@ def uninstall_netprobe(
         except OSError:
             pass
 
-    preserve = {"data", "backups", "releases"}
+    preserve = {"data", "releases", "backups"}
     if inst.exists():
         for child in list(inst.iterdir()):
             if child.name in preserve:

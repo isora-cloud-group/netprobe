@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import ipaddress
 import json
 import os
@@ -22,12 +19,56 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
+from netprobe.core.crypto import (
+    ReplayGuard,
+    TransitAuthError,
+    TransitReplayError,
+    decrypt_token_strict,
+    decrypt_transit_payload,
+    decrypt_transit_payload_with_jti,
+    delete_keyring_token,
+    encrypt_token_v2,
+    encrypt_transit_payload,
+    ensure_local_key,
+)
 from netprobe.models import VERSION, TargetState, validate_host, validate_port
 
 
-_ENC_PREFIX = "enc:v1:"
-_PBKDF2_ITERS = 100_000
 _MAX_HTTP_BODY = 2 * 1024 * 1024
+_MAX_REQ_BODY = 64 * 1024
+_CLIENT_REPLAY_GUARD = ReplayGuard()
+_AUTH_FAIL_LOG_INTERVAL_S = 5.0
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """HTTP redirect handler that blocks redirects to prevent SSRF or token leakage."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        """Reject any HTTP redirect response by returning None.
+
+        Args:
+            req: Original outgoing urllib request.
+            fp: File-like response body.
+            code: HTTP redirect status code (3xx).
+            msg: HTTP status reason phrase.
+            headers: Response headers mapping.
+            newurl: Target redirect Location URL.
+
+        Returns:
+            Always ``None`` so urllib raises ``HTTPError`` instead of following redirects.
+        """
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 CONNECTIONS_LOG_FILENAME = "connections_history.jsonl"
 _RE_MAC = re.compile(r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
 
@@ -56,8 +97,9 @@ def lookup_arp_mac(ip: str) -> str:
 class ConnectionLogger:
     """Thread-safe JSONL logger for Client/Server connection and authentication events."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, max_bytes: int = 5 * 1024 * 1024) -> None:
         self.path = path
+        self.max_bytes = max_bytes
         self._lock = threading.Lock()
 
     def record(
@@ -97,6 +139,9 @@ class ConnectionLogger:
         with self._lock:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+                if self.path.is_file() and self.path.stat().st_size >= self.max_bytes:
+                    rotated = self.path.with_name(f"{self.path.name}.1")
+                    os.replace(self.path, rotated)
                 with self.path.open("a", encoding="utf-8") as fh:
                     fh.write(line)
             except OSError:
@@ -183,6 +228,9 @@ class ConnectionLogger:
         with self._lock:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+                if self.path.is_file() and self.path.stat().st_size >= self.max_bytes:
+                    rotated = self.path.with_name(f"{self.path.name}.1")
+                    os.replace(self.path, rotated)
                 self.path.write_text("", encoding="utf-8")
             except OSError:
                 pass
@@ -209,9 +257,24 @@ class ConnectionLogger:
                         except json.JSONDecodeError:
                             pass
                         kept.append(s + "\n")
-                tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-                tmp.write_text("".join(kept), encoding="utf-8")
-                os.replace(tmp, self.path)
+                import tempfile
+                fd, tmp_name = tempfile.mkstemp(dir=str(self.path.parent), prefix=f".{self.path.name}.", suffix=".tmp")
+                tmp = Path(tmp_name)
+                try:
+                    if os.name != "nt":
+                        try:
+                            os.fchmod(fd, 0o600)
+                        except (AttributeError, OSError):
+                            pass
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write("".join(kept))
+                    os.replace(tmp, self.path)
+                except Exception:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
             except OSError:
                 pass
 
@@ -222,81 +285,44 @@ def _default_key_path() -> Path:
 
 def _get_or_create_master_key(key_path: Path | None = None) -> bytes:
     """Return a per-user 32-byte master key, creating it with restrictive permissions if needed."""
-    p = key_path or _default_key_path()
-    if p.exists():
-        try:
-            raw = base64.urlsafe_b64decode(p.read_text(encoding="utf-8").strip().encode("ascii"))
-            if len(raw) == 32:
-                return raw
-        except (OSError, ValueError):
-            pass
-    key = secrets.token_bytes(32)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(base64.urlsafe_b64encode(key).decode("ascii"), encoding="utf-8")
-    os.replace(tmp, p)
-    if os.name != "nt":
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
-    return key
+    return ensure_local_key(key_path or _default_key_path())
 
 
-def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
-    blocks: list[bytes] = []
-    counter = 0
-    while sum(len(b) for b in blocks) < length:
-        blocks.append(hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest())
-        counter += 1
-    return b"".join(blocks)[:length]
-
-
-def encrypt_token(plaintext: str, key_path: Path | None = None) -> str:
-    """Encrypt a Bearer token at rest using PBKDF2-SHA256 + random nonce + HMAC-SHA256."""
-    if not plaintext:
-        return ""
-    master = _get_or_create_master_key(key_path)
-    nonce = secrets.token_bytes(16)
-    derived = hashlib.pbkdf2_hmac("sha256", master, nonce, _PBKDF2_ITERS, dklen=64)
-    enc_key, mac_key = derived[:32], derived[32:]
-    pt_bytes = plaintext.encode("utf-8")
-    stream = _keystream(enc_key, nonce, len(pt_bytes))
-    ct = bytes(a ^ b for a, b in zip(pt_bytes, stream))
-    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
-    return (
-        f"{_ENC_PREFIX}"
-        f"{base64.urlsafe_b64encode(nonce).decode('ascii')}:"
-        f"{base64.urlsafe_b64encode(ct).decode('ascii')}:"
-        f"{base64.urlsafe_b64encode(tag).decode('ascii')}"
+def encrypt_token(
+    plaintext: str,
+    key_path: Path | None = None,
+    *,
+    mode: str = "installed",
+    account_id: str = "",
+    backend_override: str | None = None,
+    machine_id_override: str | None = None,
+) -> str:
+    """Encrypt a Bearer token at rest using the v2.0.0 multiplatform security matrix."""
+    return encrypt_token_v2(
+        plaintext,
+        key_path=key_path or _default_key_path(),
+        mode=mode,
+        account_id=account_id,
+        backend_override=backend_override,
+        machine_id_override=machine_id_override,
     )
 
 
-def decrypt_token(stored: str, key_path: Path | None = None) -> str:
-    """Decrypt an enc:v1 token after verifying its HMAC-SHA256 tag."""
-    if not stored or not stored.startswith(_ENC_PREFIX):
-        return ""
-    parts = stored[len(_ENC_PREFIX):].split(":")
-    if len(parts) != 3:
-        return ""
-    try:
-        nonce = base64.urlsafe_b64decode(parts[0].encode("ascii"))
-        ct = base64.urlsafe_b64decode(parts[1].encode("ascii"))
-        tag = base64.urlsafe_b64decode(parts[2].encode("ascii"))
-    except ValueError:
-        return ""
-    master = _get_or_create_master_key(key_path)
-    derived = hashlib.pbkdf2_hmac("sha256", master, nonce, _PBKDF2_ITERS, dklen=64)
-    enc_key, mac_key = derived[:32], derived[32:]
-    expected = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expected):
-        return ""
-    stream = _keystream(enc_key, nonce, len(ct))
-    pt = bytes(a ^ b for a, b in zip(ct, stream))
-    try:
-        return pt.decode("utf-8")
-    except UnicodeDecodeError:
-        return ""
+def decrypt_token(
+    stored: str,
+    key_path: Path | None = None,
+    *,
+    machine_id_override: str | None = None,
+) -> str:
+    """Decrypt a stored token (v2 DPAPI/keyring/machine-id/portable or legacy v1)."""
+    pt, err = decrypt_token_strict(
+        stored,
+        key_path=key_path or _default_key_path(),
+        machine_id_override=machine_id_override,
+    )
+    if err == "legacy_plaintext":
+        return pt
+    return pt if not err else ""
 
 
 def generate_bearer_token() -> str:
@@ -391,6 +417,7 @@ def snapshot_to_json_dict(
         "vpn_mode": bool(snap.get("vpn_mode", False)),
         "temp_default_active": bool(snap.get("temp_default_active", False)),
         "vpn_redirected": bool(snap.get("vpn_redirected", False)),
+        "iface_fallback_missing": list(snap.get("iface_fallback_missing", [])),
         "profile": dict(snap.get("profile") or {}),
         "language": snap.get("language", "en"),
         "flash": snap.get("flash"),
@@ -454,6 +481,7 @@ def snapshot_from_json_dict(data: dict[str, Any]) -> dict[str, Any]:
         "vpn_mode": bool(data.get("vpn_mode", False)),
         "temp_default_active": bool(data.get("temp_default_active", False)),
         "vpn_redirected": bool(data.get("vpn_redirected", False)),
+        "iface_fallback_missing": list(data.get("iface_fallback_missing", [])),
         "profile": dict(data.get("profile") or {}),
         "language": str(data.get("language", "en")),
         "flash": data.get("flash"),
@@ -534,6 +562,9 @@ class RemoteStatusServer:
         self._clients_lock = threading.Lock()
         self._clients: dict[str, dict[str, Any]] = {}
         self._mac_cache: dict[str, str] = {}
+        self._auth_fail_log_ts: dict[str, float] = {}
+        self._conn_sem = threading.Semaphore(32)
+        self._replay_guard = ReplayGuard()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.running = False
@@ -554,35 +585,42 @@ class RemoteStatusServer:
         return active
 
     def _resolve_mac(self, client_ip: str) -> str:
-        cached = self._mac_cache.get(client_ip)
-        if cached is not None:
-            return cached
+        with self._clients_lock:
+            cached = self._mac_cache.get(client_ip)
+            if cached is not None:
+                return cached
         mac = lookup_arp_mac(client_ip)
-        if len(self._mac_cache) >= 512:
-            try:
-                self._mac_cache.pop(next(iter(self._mac_cache)))
-            except StopIteration:
-                pass
-        self._mac_cache[client_ip] = mac
+        with self._clients_lock:
+            if len(self._mac_cache) >= 512:
+                self._mac_cache.pop(next(iter(self._mac_cache)), None)
+            self._mac_cache[client_ip] = mac
         return mac
 
     def _record_client_hit(self, client_ip: str, ok: bool) -> None:
         now_mono = time.monotonic()
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        mac = self._resolve_mac(client_ip)
         if not ok:
+            with self._clients_lock:
+                prev_ts = self._auth_fail_log_ts.get(client_ip, 0.0)
+                if (now_mono - prev_ts) < _AUTH_FAIL_LOG_INTERVAL_S:
+                    return
+                if len(self._auth_fail_log_ts) >= 512:
+                    self._auth_fail_log_ts.pop(next(iter(self._auth_fail_log_ts)), None)
+                self._auth_fail_log_ts[client_ip] = now_mono
+                cached_mac = self._mac_cache.get(client_ip, "—")
             if self.conn_logger is not None:
                 self.conn_logger.record(
                     "AUTH_FAILED_401",
                     client_ip,
                     f"auth={'ON' if self.use_auth else 'OFF'}",
-                    mac="" if mac == "—" else mac,
+                    mac="" if cached_mac == "—" else cached_mac,
                     server_ip=self.host,
                     server_port=self.port,
                     client_ip=client_ip,
-                    client_mac="" if mac == "—" else mac,
+                    client_mac="" if cached_mac == "—" else cached_mac,
                 )
             return
+        mac = self._resolve_mac(client_ip)
         is_new = False
         with self._clients_lock:
             if len(self._clients) > 256:
@@ -622,27 +660,24 @@ class RemoteStatusServer:
         parent = self
 
         class _Handler(BaseHTTPRequestHandler):
+            timeout = 5.0
+
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
-            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            def _send_json(self, code: int, payload: dict[str, Any], *, close_conn: bool = False) -> None:
                 body = json.dumps(payload).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                if close_conn:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 self.end_headers()
                 self.wfile.write(body)
-
-            def _authorized(self) -> bool:
-                if not parent.use_auth:
-                    return True
-                hdr = self.headers.get("Authorization", "")
-                if not hdr.startswith("Bearer "):
-                    return False
-                supplied = hdr[7:]
-                return bool(parent.token) and hmac.compare_digest(supplied, parent.token)
+                self.wfile.flush()
 
             def do_GET(self) -> None:  # noqa: N802
                 path = self.path.split("?", 1)[0]
@@ -652,11 +687,13 @@ class RemoteStatusServer:
                         "version": VERSION,
                         "hostname": socket.gethostname(),
                         "auth_required": parent.use_auth,
+                        "crypto_proto": "v2",
                     })
                     return
                 if path == "/api/v1/status":
                     client_ip = str(self.client_address[0]) if self.client_address else "—"
-                    if not self._authorized():
+                    if parent.use_auth:
+                        # v2.0.0: never accept plaintext tokens over GET.
                         parent._record_client_hit(client_ip, False)
                         self._send_json(401, {"error": "unauthorized"})
                         return
@@ -666,9 +703,124 @@ class RemoteStatusServer:
                     return
                 self._send_json(404, {"error": "not_found"})
 
+            def do_POST(self) -> None:  # noqa: N802
+                path = self.path.split("?", 1)[0]
+                if path != "/api/v1/status":
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                if True:
+                    client_ip = str(self.client_address[0]) if self.client_address else "—"
+                    if self.headers.get_all("Transfer-Encoding"):
+                        self._send_json(400, {"error": "invalid_encoding"})
+                        return
+                    cl_vals = self.headers.get_all("Content-Length") or []
+                    if len(cl_vals) != 1:
+                        self._send_json(400, {"error": "invalid_length"})
+                        return
+                    cl_str = cl_vals[0].strip()
+                    if not cl_str or len(cl_str) > 10 or not (cl_str.isascii() and cl_str.isdigit()):
+                        self._send_json(400, {"error": "invalid_length"})
+                        return
+                    cl = int(cl_str)
+                    if cl <= 0:
+                        self._send_json(400, {"error": "invalid_length"})
+                        return
+                    if cl > _MAX_REQ_BODY:
+                        # Drain a bounded chunk to prevent Windows TCP RST before client reads 413.
+                        self._send_json(413, {"error": "payload_too_large"}, close_conn=True)
+                        try:
+                            self.connection.shutdown(socket.SHUT_WR)
+                            self.connection.settimeout(0.2)
+                            drained = 0
+                            while drained < 256 * 1024:
+                                chunk = self.connection.recv(16384)
+                                if not chunk:
+                                    break
+                                drained += len(chunk)
+                        except OSError:
+                            pass
+                        return
+                    deadline = time.monotonic() + 5.0
+                    chunks: list[bytes] = []
+                    remaining = cl
+                    while remaining > 0:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            self._send_json(408, {"error": "request_timeout"}, close_conn=True)
+                            return
+                        try:
+                            self.connection.settimeout(min(left, 2.0))
+                            chunk = self.rfile.read1(min(remaining, 16384)) if hasattr(self.rfile, "read1") else self.rfile.read(remaining)
+                        except OSError:
+                            self._send_json(408, {"error": "request_timeout"}, close_conn=True)
+                            return
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        remaining -= len(chunk)
+                    raw_body = b"".join(chunks)
+                    if len(raw_body) != cl:
+                        self._send_json(400, {"error": "incomplete_body"})
+                        return
+                    try:
+                        env = json.loads(raw_body.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+                        self._send_json(400, {"error": "invalid_json"})
+                        return
+                    if not isinstance(env, dict):
+                        self._send_json(400, {"error": "invalid_json"})
+                        return
+
+                    if parent.use_auth:
+                        try:
+                            _req_data, req_jti = decrypt_transit_payload_with_jti(
+                                env,
+                                parent.token,
+                                aad=b"POST:/api/v1/status",
+                                replay_cache=parent._replay_guard,
+                            )
+                        except (TransitAuthError, TransitReplayError):
+                            parent._record_client_hit(client_ip, False)
+                            self._send_json(401, {"error": "unauthorized"})
+                            return
+                        parent._record_client_hit(client_ip, True)
+                        snap = parent.snapshot_fn()
+                        snap_dict = snapshot_to_json_dict(snap, parent.host, parent.port)
+                        resp_aad = f"RESP:/api/v1/status:{req_jti}".encode("utf-8")
+                        resp_env = encrypt_transit_payload(
+                            snap_dict,
+                            parent.token,
+                            aad=resp_aad,
+                        )
+                        self._send_json(200, resp_env)
+                        return
+
+                    parent._record_client_hit(client_ip, True)
+                    snap = parent.snapshot_fn()
+                    self._send_json(200, snapshot_to_json_dict(snap, parent.host, parent.port))
+
         class _Server(ThreadingHTTPServer):
             daemon_threads = True
             allow_reuse_address = True
+
+            def process_request(self, request: Any, client_address: Any) -> None:
+                if not parent._conn_sem.acquire(blocking=False):
+                    try:
+                        request.close()
+                    except OSError:
+                        pass
+                    return
+                try:
+                    super().process_request(request, client_address)
+                except BaseException:
+                    parent._conn_sem.release()
+                    raise
+
+            def process_request_thread(self, request: Any, client_address: Any) -> None:
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    parent._conn_sem.release()
 
         self._httpd = _Server((self.host, self.port), _Handler)
         self.port = int(self._httpd.server_address[1])
@@ -814,7 +966,7 @@ def fetch_remote_status(
     token: str = "",
     timeout: float = 2.5,
 ) -> tuple[bool, str, str, dict[str, Any] | None]:
-    """Fetch GET /api/v1/status from a remote netprobe server."""
+    """Fetch status from a remote netprobe server (AEAD POST in auth mode, GET when unauthenticated)."""
     clean_host = host.strip()
     if not validate_host(clean_host):
         return False, "msg_invalid_host_port", clean_host, None
@@ -823,26 +975,75 @@ def fetch_remote_status(
 
     url = f"http://{_format_url_host(clean_host)}:{port}/api/v1/status"
     headers = {"Accept": "application/json"}
-    if use_auth and token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req_jti = ""
+    if use_auth:
+        if not token:
+            return False, "cli_err_auth", "missing token", None
+        try:
+            env = encrypt_transit_payload(
+                {"op": "status", "client_version": VERSION},
+                token,
+                aad=b"POST:/api/v1/status",
+            )
+            _req_pt, req_jti = decrypt_transit_payload_with_jti(
+                env, token, aad=b"POST:/api/v1/status"
+            )
+        except (TransitAuthError, TransitReplayError):
+            return False, "cli_err_auth", "missing token", None
+        req_body = json.dumps(env).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=req_body, headers=headers, method="POST")
+    else:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             raw_bytes = resp.read(_MAX_HTTP_BODY + 1)
             if len(raw_bytes) > _MAX_HTTP_BODY:
                 return False, "cli_err_invalid", "payload too large", None
             raw = raw_bytes.decode("utf-8", errors="replace")
             data = json.loads(raw)
-            if not isinstance(data, dict) or "interfaces" not in data:
+            if not isinstance(data, dict):
+                return False, "cli_err_invalid", "invalid payload", None
+            if use_auth:
+                try:
+                    resp_aad = f"RESP:/api/v1/status:{req_jti}".encode("utf-8")
+                    data = decrypt_transit_payload(
+                        data,
+                        token,
+                        aad=resp_aad,
+                        replay_cache=_CLIENT_REPLAY_GUARD,
+                    )
+                except (TransitAuthError, TransitReplayError):
+                    return False, "cli_err_auth", "decrypt_failed", None
+                # Prevent live cross-server reflection when two servers share a token (fail closed).
+                resp_host = str(data.get("server_host", "")).strip()
+                resp_port = data.get("server_port")
+                if not resp_host or not isinstance(resp_port, int) or isinstance(resp_port, bool) or resp_port <= 0:
+                    return False, "cli_err_auth", "server_mismatch", None
+                if int(resp_port) != int(port):
+                    return False, "cli_err_auth", "server_mismatch", None
+                try:
+                    ipaddress.ip_address(clean_host)
+                    if resp_host != clean_host:
+                        return False, "cli_err_auth", "server_mismatch", None
+                except ValueError:
+                    try:
+                        resolved_ips = {info[4][0] for info in socket.getaddrinfo(clean_host, None)}
+                    except OSError:
+                        resolved_ips = set()
+                    if resp_host.lower() != clean_host.lower() and resp_host not in resolved_ips:
+                        return False, "cli_err_auth", "server_mismatch", None
+            if "interfaces" not in data:
                 return False, "cli_err_invalid", "invalid payload", None
             return True, "", "", snapshot_from_json_dict(data)
     except urllib.error.HTTPError as exc:
-        if exc.code == 401:
-            return False, "cli_err_auth", "401", None
+        if exc.code in (401, 403):
+            return False, "cli_err_auth", str(exc.code), None
         return False, "cli_err_http", str(exc.code), None
     except (socket.timeout, TimeoutError):
         return False, "cli_err_timeout", f"{clean_host}:{port}", None
     except (urllib.error.URLError, OSError) as exc:
         return False, "cli_err_network", str(getattr(exc, "reason", exc)), None
-    except (json.JSONDecodeError, ValueError) as exc:
-        return False, "cli_err_invalid", str(exc), None
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return False, "cli_err_invalid", "invalid payload", None

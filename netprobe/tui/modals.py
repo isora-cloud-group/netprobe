@@ -223,8 +223,14 @@ class RunModeModal(ModalNavMixin[str | None]):
         else:
             cli_lbl = f"● {cli_lbl}"
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "run_mode_title"), classes="modal-title")
-            yield Static(tr(self.lang, "run_mode_prompt"), classes="modal-body-text")
+            yield Static(tr(self.lang, "run_mode_title"), classes="modal-title", markup=False)
+            with VerticalScroll(classes="modal-body"):
+                with Vertical(classes="info-card"):
+                    yield Static(tr(self.lang, "run_mode_client_title"), classes="info-card-title", markup=False)
+                    yield Static(tr(self.lang, "run_mode_client_desc"), classes="info-card-body", markup=False)
+                with Vertical(classes="info-card"):
+                    yield Static(tr(self.lang, "run_mode_server_title"), classes="info-card-title", markup=False)
+                    yield Static(tr(self.lang, "run_mode_server_desc"), classes="info-card-body", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(srv_lbl, id="btn-mode-server", classes="modal-btn btn-primary" if self.current_mode == "server" else "modal-btn")
                 yield Button(cli_lbl, id="btn-mode-client", classes="modal-btn btn-primary" if self.current_mode == "client" else "modal-btn")
@@ -270,8 +276,8 @@ class StopServersConfirmModal(ModalNavMixin[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "stop_servers_confirm_title"), classes="modal-title")
-            yield Static(tr(self.lang, "stop_servers_confirm_body", count=self.count), classes="modal-body-text")
+            yield Static(tr(self.lang, "stop_servers_confirm_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "stop_servers_confirm_body", count=self.count), classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_yes")), id="btn-yes", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_no")), id="btn-no", classes="modal-btn")
@@ -317,9 +323,9 @@ class LoadingModal(ModalNavMixin[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box loading-modal-box"):
             yield LoadingIndicator(id="loading-spinner")
-            yield Static(self._message, id="loading-message", classes="modal-body-text")
+            yield Static(self._message, id="loading-message", classes="modal-body-text", markup=False)
             if self._cancellable:
-                yield Static(tr(self.lang, "loading_esc_hint"), id="loading-hint", classes="modal-hint modal-hint-center")
+                yield Static(tr(self.lang, "loading_esc_hint"), id="loading-hint", classes="modal-hint modal-hint-center", markup=False)
 
     def set_message(self, message: str) -> None:
         self._message = message
@@ -351,9 +357,9 @@ class AlarmModeHelpModal(ModalNavMixin[None]):
         cont_text.append(f"{cont_lbl}: ", style=f"bold {THEME_ACCENT}")
         cont_text.append(tr(self.lang, "alarm_mode_help_continuity"), style=THEME_TEXT)
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "alarm_mode_help_title"), classes="modal-title")
-            yield Static(ev_text, classes="modal-body-text")
-            yield Static(cont_text, classes="modal-body-text")
+            yield Static(tr(self.lang, "alarm_mode_help_title"), classes="modal-title", markup=False)
+            yield Static(ev_text, classes="modal-body-text", markup=False)
+            yield Static(cont_text, classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-alarm-help-back", classes="modal-btn btn-primary")
 
@@ -392,19 +398,20 @@ class AlarmConfigModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "alarm_modal_title"), classes="modal-title")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "alarm_lbl_mode"), classes="form-label")
-                yield Button(self._mode_btn_label(), id="btn-alarm-mode", classes="form-toggle-btn")
-                info_btn = Button(Text("ⓘ", style=f"bold {THEME_ACCENT}"), id="btn-alarm-mode-info", classes="inline-info-btn")
-                info_btn.tooltip = tr(self.lang, "alarm_mode_help_tip")
-                yield info_btn
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "alarm_lbl_audio"), classes="form-label")
-                yield Checkbox(tr(self.lang, "alarm_chk_audio"), value=self._draft_audio, id="chk-alarm-audio", classes="form-checkbox")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "alarm_lbl_visual"), classes="form-label")
-                yield Checkbox(tr(self.lang, "alarm_chk_visual"), value=self._draft_visual, id="chk-alarm-visual", classes="form-checkbox")
+            yield Static(tr(self.lang, "alarm_modal_title"), classes="modal-title", markup=False)
+            with VerticalScroll(classes="modal-body"):
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "alarm_lbl_mode"), classes="form-label", markup=False)
+                    yield Button(self._mode_btn_label(), id="btn-alarm-mode", classes="form-toggle-btn")
+                    info_btn = Button(Text("ⓘ", style=f"bold {THEME_ACCENT}"), id="btn-alarm-mode-info", classes="inline-info-btn")
+                    info_btn.tooltip = tr(self.lang, "alarm_mode_help_tip")
+                    yield info_btn
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "alarm_lbl_audio"), classes="form-label", markup=False)
+                    yield Checkbox(tr(self.lang, "alarm_chk_audio"), value=self._draft_audio, id="chk-alarm-audio", classes="form-checkbox")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "alarm_lbl_visual"), classes="form-label", markup=False)
+                    yield Checkbox(tr(self.lang, "alarm_chk_visual"), value=self._draft_visual, id="chk-alarm-visual", classes="form-checkbox")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "btn_save"), id="btn-alarm-save", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-alarm-cancel", classes="modal-btn")
@@ -491,8 +498,8 @@ class OpenErrorModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "open_err_title"), classes="modal-title")
-            yield Static(tr(self.lang, "open_err_body", err=self.err_msg), classes="modal-body-text")
+            yield Static(tr(self.lang, "open_err_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "open_err_body", err=self.err_msg), classes="modal-body-text", markup=False)
             yield Static(Text(self.file_path, style=f"bold {THEME_ACCENT}"), classes="modal-body-text")
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
@@ -521,8 +528,8 @@ class ArchiveConfirmModal(ModalNavMixin[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "modal_archive_title"), classes="modal-title")
-            yield Static(tr(self.lang, "modal_archive_body"), classes="modal-body-text")
+            yield Static(tr(self.lang, "modal_archive_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "modal_archive_body"), classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
                     _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_archive")),
@@ -563,8 +570,8 @@ class VpnConfirmModal(ModalNavMixin[str]):
         lbl_keep = _btn_text("[N]", tr(self.lang, "btn_keep_nics"))
         lbl_cancel = _btn_text("[Esc]", tr(self.lang, "btn_cancel"))
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(title, classes="modal-title")
-            yield Static(body, classes="modal-body-text")
+            yield Static(title, classes="modal-title", markup=False)
+            yield Static(body, classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(lbl_yes, id="btn-default", classes="modal-btn btn-primary")
                 yield Button(lbl_keep, id="btn-keep", classes="modal-btn")
@@ -601,8 +608,8 @@ class ResetConfirmModal(ModalNavMixin[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "reset_title"), classes="modal-title")
-            yield Static(tr(self.lang, "reset_prompt"), classes="modal-body-text")
+            yield Static(tr(self.lang, "reset_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "reset_prompt"), classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
                     _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "reset_label")),
@@ -638,8 +645,8 @@ class BackgroundConfirmModal(ModalNavMixin[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "bg_confirm_title"), classes="modal-title")
-            yield Static(tr(self.lang, "bg_confirm_body"), classes="modal-body-text")
+            yield Static(tr(self.lang, "bg_confirm_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "bg_confirm_body"), classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "bg_btn_confirm")), id="btn-yes", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
@@ -674,8 +681,8 @@ class DaemonQuitModal(ModalNavMixin[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-actions"):
-            yield Static(tr(self.lang, "daemon_quit_title"), classes="modal-title")
-            yield Static(tr(self.lang, "daemon_quit_body"), classes="modal-hint")
+            yield Static(tr(self.lang, "daemon_quit_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "daemon_quit_body"), classes="modal-hint", markup=False)
             with Vertical(classes="action-menu-list"):
                 yield Button(tr(self.lang, "daemon_quit_bg"), id="dq-bg", classes="action-menu-btn")
                 yield Button(tr(self.lang, "daemon_quit_stop"), id="dq-stop", classes="action-menu-btn")
@@ -732,8 +739,8 @@ class InstallConfirmModal(ModalNavMixin[bool]):
         )
         ok_lbl = tr(self.lang, "inst_btn_replace" if installed else "inst_btn_install")
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "inst_title"), classes="modal-title")
-            yield Static(body, classes="modal-body-text")
+            yield Static(tr(self.lang, "inst_title"), classes="modal-title", markup=False)
+            yield Static(body, classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text(tr(self.lang, "btn_key_yes"), ok_lbl), id="btn-yes", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
@@ -775,8 +782,8 @@ class UninstallConfirmModal(ModalNavMixin[bool]):
             data_dir=str(self.status.get("data_dir") or ""),
         )
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "uninst_title"), classes="modal-title")
-            yield Static(body, classes="modal-body-text")
+            yield Static(tr(self.lang, "uninst_title"), classes="modal-title", markup=False)
+            yield Static(body, classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
                     _btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "uninst_btn")),
@@ -817,8 +824,8 @@ class InstallResultModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(self.res_title, classes="modal-title")
-            yield Static(self.res_message, classes="modal-body-text")
+            yield Static(self.res_title, classes="modal-title", markup=False)
+            yield Static(self.res_message, classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[Esc / Enter]", tr(self.lang, "btn_back")), id="btn-ok", classes="modal-btn btn-primary")
 
@@ -850,40 +857,43 @@ class CreditsModal(ModalNavMixin[str | None]):
         impl_lbl = tr(self.lang, "modal_credits_impl")
         is_installed = bool(self.install_status and self.install_status.get("mode") == "installed")
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(title, classes="modal-title")
-            yield Static(f"{arch_lbl}: {AUTHOR}", classes="credits-line")
-            yield Static(f"{impl_lbl}: Google Antigravity", classes="credits-muted")
-            org_link = Text(justify="center", no_wrap=True)
-            org_link.append(ORGANIZATION, style=f"link {ISORA_URL} {THEME_ACCENT}")
-            yield Static(org_link, classes="credits-line")
-            links = Text(justify="center", no_wrap=True)
-            links.append("Website", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
-            links.append("  |  ", style=THEME_MUTED)
-            links.append("LinkedIn", style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}")
-            yield Static(links, classes="credits-line")
-            yield Static(f"© 2026 {AUTHOR} | {LICENSE_ID}", classes="credits-muted")
-            if is_installed and self.install_status is not None:
-                path_st = tr(
-                    self.lang,
-                    "path_registered" if self.install_status.get("path_registered") else "path_not_registered",
-                )
-                inst_dir = str(self.install_status.get("install_dir") or "").strip()
-                yield Static(
-                    tr(self.lang, "credits_install_info", path=inst_dir, path_st=path_st)
-                    if inst_dir
-                    else f"{tr(self.lang, 'inst_mode_installed')} · PATH: {path_st}",
-                    classes="credits-muted",
-                )
-            if is_installed and (self.app.size.width or 80) < 68:
-                with Horizontal(classes="modal-btn-bar modal-btn-row-top"):
-                    yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
-                    yield Button(tr(self.lang, "uninst_btn"), id="btn-uninstall", classes="modal-btn btn-danger")
-                with Horizontal(classes="modal-btn-bar modal-btn-row-bottom"):
-                    yield Button(
-                        _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
-                        id="btn-close",
-                        classes="modal-btn btn-primary",
+            yield Static(title, classes="modal-title", markup=False)
+            with VerticalScroll(classes="modal-body"):
+                yield Static(f"{arch_lbl}: {AUTHOR}", classes="credits-line", markup=False)
+                yield Static(f"{impl_lbl}: Google Antigravity", classes="credits-muted", markup=False)
+                org_link = Text(justify="center", no_wrap=True)
+                org_link.append(ORGANIZATION, style=f"link {ISORA_URL} {THEME_ACCENT}")
+                yield Static(org_link, classes="credits-line", markup=False)
+                links = Text(justify="center", no_wrap=True)
+                links.append("Website", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
+                links.append("  |  ", style=THEME_MUTED)
+                links.append("LinkedIn", style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}")
+                yield Static(links, classes="credits-line", markup=False)
+                yield Static(f"© 2026 {AUTHOR} | {LICENSE_ID}", classes="credits-muted", markup=False)
+                if is_installed and self.install_status is not None:
+                    path_st = tr(
+                        self.lang,
+                        "path_registered" if self.install_status.get("path_registered") else "path_not_registered",
                     )
+                    inst_dir = str(self.install_status.get("install_dir") or "").strip()
+                    yield Static(
+                        tr(self.lang, "credits_install_info", path=inst_dir, path_st=path_st)
+                        if inst_dir
+                        else f"{tr(self.lang, 'inst_mode_installed')} · PATH: {path_st}",
+                        classes="credits-muted",
+                        markup=False,
+                    )
+            if is_installed and (self.app.size.width or 80) < 68:
+                with Vertical(classes="modal-footer-dock"):
+                    with Horizontal(classes="modal-btn-bar modal-btn-row-top"):
+                        yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
+                        yield Button(tr(self.lang, "uninst_btn"), id="btn-uninstall", classes="modal-btn btn-danger")
+                    with Horizontal(classes="modal-btn-bar modal-btn-row-bottom"):
+                        yield Button(
+                            _btn_text("[Esc / Enter]", tr(self.lang, "btn_back")),
+                            id="btn-close",
+                            classes="modal-btn btn-primary",
+                        )
             else:
                 with Horizontal(classes="modal-btn-bar"):
                     yield Button(_btn_text("[X]", tr(self.lang, "reset_label")), id="btn-reset", classes="modal-btn btn-danger")
@@ -951,7 +961,7 @@ class QuickMenuModal(ModalNavMixin[str | None]):
             ("q", "[Q]", tr(self.lang, "hk_q")),
         ]
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(title, classes="modal-title")
+            yield Static(title, classes="modal-title", markup=False)
             with VerticalScroll(classes="picker-scroll"):
                 for act, tag, desc in entries:
                     yield Button(_btn_text(tag, desc), id=f"qm-{act}", classes="picker-row")
@@ -1003,9 +1013,9 @@ class ActiveInterfacesModal(ModalNavMixin[list[str]]):
             selections.append(Selection(disp, raw, raw.lower() in self.selected_set))
 
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(title, classes="modal-title")
+            yield Static(title, classes="modal-title", markup=False)
             yield SelectionList(*selections, id="si-list", classes="modal-selection-list")
-            yield Static(help_txt, classes="modal-hint")
+            yield Static(help_txt, classes="modal-hint", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
                     _btn_text("[Enter]", tr(self.lang, "btn_apply")),
@@ -1138,32 +1148,33 @@ class HostFormModal(ModalNavMixin[tuple[bool, str] | None]):
             title = tr(self.lang, "menu_add_title")
 
         with Vertical(classes="modal-box"):
-            yield Static(title, classes="modal-title")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "form_host_ip"), classes="form-label")
-                yield Input(value=self.host_val, placeholder="1.1.1.1 / erp.empresa.com", id="inp-host", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "form_port"), classes="form-label")
-                yield Input(value=self.port_val, placeholder="443", id="inp-port", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "form_name"), classes="form-label")
-                yield Input(value=self.name_val, placeholder=tr(self.lang, "form_optional"), id="inp-name", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "form_protocol"), classes="form-label")
-                yield Button(self._method_label(), id="btn-method", classes="form-toggle-btn")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "form_type"), classes="form-label")
-                yield Button(self._type_label(), id="btn-type", classes="form-toggle-btn")
-            with Horizontal(classes="form-row", id="row-mute"):
-                yield Static(tr(self.lang, "form_alerting"), classes="form-label")
-                yield Checkbox(self._mute_label(), value=self.mute_val, id="chk-mute", classes="form-checkbox")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "form_interfaces"), classes="form-label")
-                yield Button(self._ifaces_label(), id="btn-ifaces", classes="form-toggle-btn")
+            yield Static(title, classes="modal-title", markup=False)
+            with VerticalScroll(classes="modal-body"):
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "form_host_ip"), classes="form-label", markup=False)
+                    yield Input(value=self.host_val, placeholder="1.1.1.1 / erp.empresa.com", id="inp-host", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "form_port"), classes="form-label", markup=False)
+                    yield Input(value=self.port_val, placeholder="443", id="inp-port", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "form_name"), classes="form-label", markup=False)
+                    yield Input(value=self.name_val, placeholder=tr(self.lang, "form_optional"), id="inp-name", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "form_protocol"), classes="form-label", markup=False)
+                    yield Button(self._method_label(), id="btn-method", classes="form-toggle-btn")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "form_type"), classes="form-label", markup=False)
+                    yield Button(self._type_label(), id="btn-type", classes="form-toggle-btn")
+                with Horizontal(classes="form-row", id="row-mute"):
+                    yield Static(tr(self.lang, "form_alerting"), classes="form-label", markup=False)
+                    yield Checkbox(self._mute_label(), value=self.mute_val, id="chk-mute", classes="form-checkbox")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "form_interfaces"), classes="form-label", markup=False)
+                    yield Button(self._ifaces_label(), id="btn-ifaces", classes="form-toggle-btn")
 
-            yield Static(tr(self.lang, "form_examples"), classes="modal-hint")
-            yield Static("", id="form-error", classes="modal-error")
-            yield Static(tr(self.lang, "form_help"), classes="modal-hint")
+                yield Static(tr(self.lang, "form_examples"), classes="modal-hint", markup=False)
+                yield Static("", id="form-error", classes="modal-error", markup=False)
+                yield Static(tr(self.lang, "form_help"), classes="modal-hint", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "btn_save"), id="btn-save", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
@@ -1316,23 +1327,24 @@ class DnsFormModal(ModalNavMixin[tuple[bool, str] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "menu_edit_dns_title"), classes="modal-title")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "dns_state"), classes="form-label")
-                yield Checkbox(self._enabled_label(), value=self.dns_enabled, id="chk-dns-enabled", classes="form-checkbox")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "dns_domain"), classes="form-label")
-                yield Input(value=self.domain_val, placeholder="google.com", id="inp-dns-domain", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "dns_server"), classes="form-label")
-                yield Input(
-                    value=self.server_val,
-                    placeholder=tr(self.lang, "dns_server_ph"),
-                    id="inp-dns-server",
-                    classes="form-input",
-                )
-            yield Static("", id="dns-error", classes="modal-error")
-            yield Static(tr(self.lang, "form_help"), classes="modal-hint")
+            yield Static(tr(self.lang, "menu_edit_dns_title"), classes="modal-title", markup=False)
+            with VerticalScroll(classes="modal-body"):
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "dns_state"), classes="form-label", markup=False)
+                    yield Checkbox(self._enabled_label(), value=self.dns_enabled, id="chk-dns-enabled", classes="form-checkbox")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "dns_domain"), classes="form-label", markup=False)
+                    yield Input(value=self.domain_val, placeholder="google.com", id="inp-dns-domain", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "dns_server"), classes="form-label", markup=False)
+                    yield Input(
+                        value=self.server_val,
+                        placeholder=tr(self.lang, "dns_server_ph"),
+                        id="inp-dns-server",
+                        classes="form-input",
+                    )
+                yield Static("", id="dns-error", classes="modal-error", markup=False)
+                yield Static(tr(self.lang, "form_help"), classes="modal-hint", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "btn_save"), id="btn-save", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
@@ -1383,8 +1395,8 @@ class DeleteTargetConfirmModal(ModalNavMixin[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "tgt_act_del"), classes="modal-title")
-            yield Static(tr(self.lang, "tgt_del_prompt", name=self.tgt_name, dest=self.tgt_dest), classes="modal-body-text")
+            yield Static(tr(self.lang, "tgt_act_del"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "tgt_del_prompt", name=self.tgt_name, dest=self.tgt_dest), classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "tgt_act_del")), id="btn-yes", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
@@ -1423,8 +1435,8 @@ class TargetActionsModal(ModalNavMixin[str | None]):
     def compose(self) -> ComposeResult:
         subtitle = f"{self.tgt_name} · {self.tgt_dest}" if self.tgt_dest and self.tgt_dest != self.tgt_name else self.tgt_name
         with Vertical(classes="modal-box modal-actions"):
-            yield Static(tr(self.lang, "tgt_actions_title"), classes="modal-title")
-            yield Static(subtitle, id="tgt-act-subtitle", classes="modal-hint")
+            yield Static(tr(self.lang, "tgt_actions_title"), classes="modal-title", markup=False)
+            yield Static(subtitle, id="tgt-act-subtitle", classes="modal-hint", markup=False)
             with Vertical(classes="action-menu-list"):
                 yield Button(tr(self.lang, "tgt_act_edit"), id="act-tgt-edit", classes="action-menu-btn")
                 if self.can_delete:
@@ -1485,9 +1497,9 @@ class TargetsModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(tr(self.lang, "tgt_mgr_title"), id="tgt-mgr-title", classes="modal-title")
+            yield Static(tr(self.lang, "tgt_mgr_title"), id="tgt-mgr-title", classes="modal-title", markup=False)
             yield DataTable(id="targets-table", classes="modal-table", cursor_type="row")
-            yield Static("", id="tgt-mgr-error", classes="modal-error")
+            yield Static("", id="tgt-mgr-error", classes="modal-error", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "tgt_mgr_add"), id="btn-tgt-add", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-tgt-back", classes="modal-btn")
@@ -1651,10 +1663,12 @@ class InterfacesModal(ModalNavMixin[tuple[bool, str] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-ifaces"):
-            yield Static(tr(self.lang, "iface_selector_title"), classes="modal-title")
-            yield SelectionList(id="ifaces-sel", classes="modal-selection-list")
-            yield Static("", id="iface-error", classes="modal-error")
-            yield Static(tr(self.lang, "ifaces_help"), classes="modal-hint modal-hint-center")
+            yield Static(tr(self.lang, "iface_selector_title"), classes="modal-title", markup=False)
+            with Vertical(classes="modal-body"):
+                yield SelectionList(id="ifaces-sel", classes="modal-selection-list")
+                yield Static("", id="iface-error", classes="modal-error", markup=False)
+                yield Static(tr(self.lang, "ifaces_legend"), classes="ifaces-legend", markup=False)
+                yield Static(tr(self.lang, "ifaces_help"), classes="modal-hint modal-hint-center", markup=False)
             with Vertical(id="ifaces-footer"):
                 with Horizontal(classes="modal-btn-bar modal-btn-row-top"):
                     yield Button(_btn_text("[A]", tr(self.lang, "btn_all")), id="btn-all", classes="modal-btn")
@@ -1779,9 +1793,9 @@ class HistoryModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(tr(self.lang, "history_title"), id="history-title", classes="modal-title")
+            yield Static(tr(self.lang, "history_title"), id="history-title", classes="modal-title", markup=False)
             yield DataTable(id="history-table", classes="modal-table", cursor_type="row")
-            yield Static("", id="history-toast", classes="modal-hint")
+            yield Static("", id="history-toast", classes="modal-hint", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[O]", tr(self.lang, "btn_open")), id="btn-open", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[J]", tr(self.lang, "conn_hist_btn")), id="btn-conn-hist", classes="modal-btn")
@@ -2026,10 +2040,10 @@ class GeneratedTokenModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "srv_token_title"), classes="modal-title")
-            yield Static(tr(self.lang, "srv_token_body"), classes="modal-body-text")
+            yield Static(tr(self.lang, "srv_token_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "srv_token_body"), classes="modal-body-text", markup=False)
             yield Static(Text(self.token, style=f"bold {THEME_ACCENT}"), id="lbl-gen-token", classes="modal-body-text")
-            yield Static("", id="tok-copied-lbl", classes="modal-hint modal-hint-center")
+            yield Static("", id="tok-copied-lbl", classes="modal-hint modal-hint-center", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[C]", tr(self.lang, "srv_token_copy")), id="btn-copy", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc / Enter]", tr(self.lang, "btn_back")), id="btn-close", classes="modal-btn")
@@ -2095,31 +2109,32 @@ class ServerConfigModal(ModalNavMixin[tuple[str, str, str] | None]):
         is_edit = self._edit_server is not None
         ph_key = "srv_token_ph_keep" if (is_edit and self._edit_server and self._edit_server.get("use_auth")) else "srv_token_ph"
         with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "srv_edit_title" if is_edit else "srv_title"), classes="modal-title")
-            yield Static(tr(self.lang, "srv_iface_lbl"), classes="form-label")
-            tbl: DataTable[Any] = DataTable(id="srv-iface-table", classes="modal-table", cursor_type="row")
-            tbl.add_columns(tr(self.lang, "col_name"), "IP")
-            for idx, (lbl, ip) in enumerate(self.listen_choices):
-                tbl.add_row(lbl, ip, key=str(idx))
-            yield tbl
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "srv_port_lbl"), classes="form-label")
-                yield Input(value=self.cur_port, placeholder="8787", id="inp-srv-port", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "srv_auth_lbl"), classes="form-label")
-                yield Checkbox(tr(self.lang, "srv_auth_chk"), value=self.use_auth, id="chk-srv-auth", classes="form-checkbox")
-            with Horizontal(classes="form-row", id="row-srv-token"):
-                yield Static(tr(self.lang, "srv_token_lbl"), classes="form-label")
-                yield Input(
-                    value="",
-                    password=True,
-                    placeholder=tr(self.lang, ph_key),
-                    id="inp-srv-token",
-                    classes="form-input",
-                )
-                if is_edit:
-                    yield Button(tr(self.lang, "srv_btn_regen"), id="btn-srv-regen", classes="modal-btn")
-            yield Static("", id="srv-error", classes="modal-error")
+            yield Static(tr(self.lang, "srv_edit_title" if is_edit else "srv_title"), classes="modal-title", markup=False)
+            with VerticalScroll(classes="modal-body"):
+                yield Static(tr(self.lang, "srv_iface_lbl"), classes="form-label", markup=False)
+                tbl: DataTable[Any] = DataTable(id="srv-iface-table", classes="modal-table", cursor_type="row")
+                tbl.add_columns(tr(self.lang, "col_name"), "IP")
+                for idx, (lbl, ip) in enumerate(self.listen_choices):
+                    tbl.add_row(lbl, ip, key=str(idx))
+                yield tbl
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "srv_port_lbl"), classes="form-label", markup=False)
+                    yield Input(value=self.cur_port, placeholder="8787", id="inp-srv-port", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "srv_auth_lbl"), classes="form-label", markup=False)
+                    yield Checkbox(tr(self.lang, "srv_auth_chk"), value=self.use_auth, id="chk-srv-auth", classes="form-checkbox")
+                with Horizontal(classes="form-row", id="row-srv-token"):
+                    yield Static(tr(self.lang, "srv_token_lbl"), classes="form-label", markup=False)
+                    yield Input(
+                        value="",
+                        password=True,
+                        placeholder=tr(self.lang, ph_key),
+                        id="inp-srv-token",
+                        classes="form-input",
+                    )
+                    if is_edit:
+                        yield Button(tr(self.lang, "srv_btn_regen"), id="btn-srv-regen", classes="modal-btn")
+                yield Static("", id="srv-error", classes="modal-error", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
                     tr(self.lang, "btn_save" if is_edit else "srv_btn_start"),
@@ -2140,7 +2155,13 @@ class ServerConfigModal(ModalNavMixin[tuple[str, str, str] | None]):
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         if event.checkbox.id == "chk-srv-auth":
             self.use_auth = bool(event.value)
+            if not self.use_auth:
+                self._regen_token = ""
             self.query_one("#row-srv-token", Horizontal).display = self.use_auth
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "inp-srv-token" and event.value != self._regen_token:
+            self._regen_token = ""
 
     def _start_server(self) -> None:
         tbl = self.query_one("#srv-iface-table", DataTable)
@@ -2158,49 +2179,66 @@ class ServerConfigModal(ModalNavMixin[tuple[str, str, str] | None]):
         if self.use_auth and not raw_tok and self._regen_token:
             raw_tok = self._regen_token
 
-        is_edit = self._edit_server is not None
-        load_msg = tr(
-            self.lang,
-            "loading_restarting_server" if is_edit else "loading_starting_server",
-            host=listen_ip,
-            port=port_int,
-        )
-        if hasattr(self.app, "show_loading"):
-            self.app.show_loading(load_msg)
+        runtime_mode = "portable"
+        if hasattr(self.monitor, "get_runtime_mode"):
+            try:
+                runtime_mode = str(self.monitor.get_runtime_mode())
+            except Exception:
+                runtime_mode = "portable"
 
-        def _do_work() -> tuple[bool, str, str, str]:
-            if self._edit_server is not None:
-                ok_w, msg_w, gen_w = self.monitor.edit_remote_server_by_id(
-                    str(self._edit_server["id"]),
+        def _do_start() -> None:
+            is_edit = self._edit_server is not None
+            load_msg = tr(
+                self.lang,
+                "loading_restarting_server" if is_edit else "loading_starting_server",
+                host=listen_ip,
+                port=port_int,
+            )
+            if hasattr(self.app, "show_loading"):
+                self.app.show_loading(load_msg)
+
+            def _do_work() -> tuple[bool, str, str, str]:
+                if self._edit_server is not None:
+                    ok_w, msg_w, gen_w = self.monitor.edit_remote_server_by_id(
+                        str(self._edit_server["id"]),
+                        listen_ip,
+                        port_int,
+                        self.use_auth,
+                        raw_tok,
+                        name=listen_name,
+                    )
+                    return ok_w, msg_w, gen_w, "updated"
+                ok_w, msg_w, gen_w = self.monitor.add_and_start_remote_server(
                     listen_ip,
                     port_int,
                     self.use_auth,
                     raw_tok,
                     name=listen_name,
                 )
-                return ok_w, msg_w, gen_w, "updated"
-            ok_w, msg_w, gen_w = self.monitor.add_and_start_remote_server(
-                listen_ip,
-                port_int,
-                self.use_auth,
-                raw_tok,
-                name=listen_name,
-            )
-            return ok_w, msg_w, gen_w, "started"
+                return ok_w, msg_w, gen_w, "started"
 
-        def _on_done(res: tuple[bool, str, str, str]) -> None:
-            if hasattr(self.app, "hide_loading"):
-                self.app.hide_loading()
-            if not self.is_mounted:
-                return
-            ok, msg, gen_tok, kind = res
-            if not ok:
-                err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
-                err_lbl.display = True
-                return
-            self.dismiss((kind, msg, gen_tok or self._regen_token))
+            def _on_done(res: tuple[bool, str, str, str]) -> None:
+                if hasattr(self.app, "hide_loading"):
+                    self.app.hide_loading()
+                if not self.is_mounted:
+                    return
+                ok, msg, gen_tok, kind = res
+                if not ok:
+                    err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
+                    err_lbl.display = True
+                    return
+                self.dismiss((kind, msg, gen_tok or (self._regen_token if self.use_auth else "")))
 
-        self.app.run_worker(lambda: self.app.call_from_thread(_on_done, _do_work()), thread=True)
+            self.app.run_worker(lambda: self.app.call_from_thread(_on_done, _do_work()), thread=True)
+
+        if self.use_auth and runtime_mode == "portable":
+            def _after_srv_warn(confirmed: bool | None) -> None:
+                if confirmed:
+                    _do_start()
+
+            self.app.push_screen(PortableTokenWarningModal(self.lang), _after_srv_warn)
+            return
+        _do_start()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
@@ -2256,8 +2294,8 @@ class DeleteServerConfirmModal(ModalNavMixin[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "srv_del_title"), classes="modal-title")
-            yield Static(tr(self.lang, "srv_del_prompt", detail=self.server_id), classes="modal-body-text")
+            yield Static(tr(self.lang, "srv_del_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, "srv_del_prompt", detail=self.server_id), classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "srv_mgr_btn_del")), id="btn-yes", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-cancel", classes="modal-btn")
@@ -2297,8 +2335,8 @@ class ServerActionsModal(ModalNavMixin[str | None]):
         subtitle = f"{name} · {sid}" if name and name != self.server.get("host") else sid
         toggle_lbl = tr(self.lang, "srv_mgr_btn_stop" if self.server.get("running") else "srv_mgr_btn_start")
         with Vertical(classes="modal-box modal-actions"):
-            yield Static(tr(self.lang, "srv_mgr_actions_title"), classes="modal-title")
-            yield Static(subtitle, id="srv-act-subtitle", classes="modal-hint")
+            yield Static(tr(self.lang, "srv_mgr_actions_title"), classes="modal-title", markup=False)
+            yield Static(subtitle, id="srv-act-subtitle", classes="modal-hint", markup=False)
             with Vertical(classes="action-menu-list"):
                 yield Button(tr(self.lang, "srv_mgr_btn_edit"), id="act-srv-edit", classes="action-menu-btn")
                 yield Button(toggle_lbl, id="act-srv-toggle", classes="action-menu-btn")
@@ -2351,9 +2389,9 @@ class ServerManagerModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(tr(self.lang, "srv_mgr_title"), id="srv-mgr-title", classes="modal-title")
+            yield Static(tr(self.lang, "srv_mgr_title"), id="srv-mgr-title", classes="modal-title", markup=False)
             yield DataTable(id="srv-mgr-table", classes="modal-table", cursor_type="row")
-            yield Static("", id="srv-mgr-error", classes="modal-error")
+            yield Static("", id="srv-mgr-error", classes="modal-error", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "srv_mgr_btn_add"), id="btn-srv-add", classes="modal-btn btn-primary")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-srv-back", classes="modal-btn")
@@ -2593,6 +2631,74 @@ class ServerManagerModal(ModalNavMixin[None]):
                 self.dismiss(None)
 
 
+class RememberHelpModal(ModalNavMixin[None]):
+    """Compact contextual help explaining Remember Token behavior for the active runtime mode."""
+
+    def __init__(self, lang: str, runtime_mode: str) -> None:
+        super().__init__()
+        self.lang = lang
+        self.runtime_mode = runtime_mode
+
+    def compose(self) -> ComposeResult:
+        key = "cli_remember_help_installed" if self.runtime_mode == "installed" else "cli_remember_help_portable"
+        with Vertical(classes="modal-box modal-narrow"):
+            yield Static(tr(self.lang, "cli_remember_help_title"), classes="modal-title", markup=False)
+            yield Static(tr(self.lang, key), classes="modal-body-text", markup=False)
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(_btn_text("[Esc / Enter]", tr(self.lang, "btn_back")), id="btn-rem-help-back", classes="modal-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#btn-rem-help-back", Button).focus()
+
+    def on_button_pressed(self, _event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key in ("escape", "enter"):
+            event.stop()
+            self.dismiss(None)
+
+
+class PortableTokenWarningModal(ModalNavMixin[bool]):
+    """Explicit warning before persisting a token in Portable Mode without OS machine binding."""
+
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self.lang = lang
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box"):
+            yield Static(tr(self.lang, "portable_tok_warn_title"), classes="modal-title modal-title-warn", markup=False)
+            yield Static(tr(self.lang, "portable_tok_warn_body"), classes="modal-body-text", markup=False)
+            with Horizontal(classes="modal-btn-bar"):
+                yield Button(
+                    tr(self.lang, "portable_tok_warn_confirm"),
+                    id="btn-portable-confirm",
+                    classes="modal-btn btn-warn",
+                )
+                yield Button(
+                    _btn_text("[Esc]", tr(self.lang, "btn_cancel")),
+                    id="btn-portable-cancel",
+                    classes="modal-btn",
+                )
+
+    def on_mount(self) -> None:
+        # Safe default focus on Cancel.
+        self.query_one("#btn-portable-cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "btn-portable-confirm")
+
+    def on_key(self, event: events.Key) -> None:
+        if self.handle_common_nav(event):
+            return
+        if event.key == "escape":
+            event.stop()
+            self.dismiss(False)
+
+
 class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | None]):
     """Connect to (or disconnect from) a remote netprobe HTTP/JSON server."""
 
@@ -2606,32 +2712,61 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
         self.cur_port = str(port or 8787) if prefill_last else "8787"
         self.cur_name = monitor.get_remote_client_name(host, port) if (prefill_last and host) else ""
         self.use_auth = use_auth if prefill_last else True
+        saved_rem = False
+        if prefill_last and host:
+            cfg_rc = getattr(monitor, "config", {})
+            if isinstance(cfg_rc, dict):
+                rc = cfg_rc.get("remote_client") or {}
+                if isinstance(rc, dict) and str(rc.get("host", "")).strip() == host and int(rc.get("port", 0)) == int(port or 0):
+                    saved_rem = bool(rc.get("remember", bool(rc.get("token_enc"))))
+        self.remember_token = saved_rem
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "cli_title"), classes="modal-title")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "cli_host_lbl"), classes="form-label")
-                yield Input(value=self.cur_host, placeholder="192.168.1.50", id="inp-cli-host", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "cli_port_lbl"), classes="form-label")
-                yield Input(value=self.cur_port, placeholder="8787", id="inp-cli-port", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "cli_name_lbl"), classes="form-label")
-                yield Input(value=self.cur_name, placeholder=tr(self.lang, "cli_name_ph"), id="inp-cli-name", classes="form-input")
-            with Horizontal(classes="form-row"):
-                yield Static(tr(self.lang, "cli_auth_lbl"), classes="form-label")
-                yield Checkbox(tr(self.lang, "cli_auth_chk"), value=self.use_auth, id="chk-cli-auth", classes="form-checkbox")
-            with Horizontal(classes="form-row", id="row-cli-token"):
-                yield Static(tr(self.lang, "cli_token_lbl"), classes="form-label")
-                yield Input(
-                    value="",
-                    password=True,
-                    placeholder=tr(self.lang, "cli_token_ph"),
-                    id="inp-cli-token",
-                    classes="form-input",
-                )
-            yield Static("", id="cli-error", classes="modal-error")
+            yield Static(tr(self.lang, "cli_title"), classes="modal-title", markup=False)
+            rt_mode = "portable"
+            if hasattr(self.monitor, "get_runtime_mode"):
+                try:
+                    rt_mode = str(self.monitor.get_runtime_mode())
+                except Exception:
+                    rt_mode = "portable"
+            with VerticalScroll(classes="modal-body"):
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "cli_host_lbl"), classes="form-label", markup=False)
+                    yield Input(value=self.cur_host, placeholder="192.168.1.50", id="inp-cli-host", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "cli_port_lbl"), classes="form-label", markup=False)
+                    yield Input(value=self.cur_port, placeholder="8787", id="inp-cli-port", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "cli_name_lbl"), classes="form-label", markup=False)
+                    yield Input(value=self.cur_name, placeholder=tr(self.lang, "cli_name_ph"), id="inp-cli-name", classes="form-input")
+                with Horizontal(classes="form-row"):
+                    yield Static(tr(self.lang, "cli_auth_lbl"), classes="form-label", markup=False)
+                    yield Checkbox(tr(self.lang, "cli_auth_chk"), value=self.use_auth, id="chk-cli-auth", classes="form-checkbox")
+                with Horizontal(classes="form-row", id="row-cli-token"):
+                    yield Static(tr(self.lang, "cli_token_lbl"), classes="form-label", markup=False)
+                    yield Input(
+                        value="",
+                        password=True,
+                        placeholder=tr(self.lang, "cli_token_ph"),
+                        id="inp-cli-token",
+                        classes="form-input",
+                    )
+                with Horizontal(classes="form-row", id="row-cli-remember"):
+                    yield Static(tr(self.lang, "cli_remember_lbl"), classes="form-label", markup=False)
+                    yield Checkbox(
+                        tr(self.lang, "cli_remember_chk"),
+                        value=self.remember_token,
+                        id="chk-cli-remember",
+                        classes="form-checkbox",
+                    )
+                    rem_info = Button(Text("ⓘ", style=f"bold {THEME_ACCENT}"), id="btn-cli-remember-info", classes="inline-info-btn")
+                    rem_tip_key = "cli_remember_help_installed" if rt_mode == "installed" else "cli_remember_help_portable"
+                    rem_info.tooltip = tr(self.lang, rem_tip_key)
+                    yield rem_info
+                sec_note_key = "cli_security_note_installed" if rt_mode == "installed" else "cli_security_note_portable"
+                yield Static(tr(self.lang, sec_note_key), classes="ifaces-legend", markup=False)
+                yield Static("", id="cli-error", classes="modal-error", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(tr(self.lang, "cli_btn_connect"), id="btn-cli-conn", classes="modal-btn btn-primary")
                 if self._cli_connected:
@@ -2641,12 +2776,40 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
     def on_mount(self) -> None:
         self.query_one("#cli-error", Static).display = False
         self.query_one("#row-cli-token", Horizontal).display = self.use_auth
+        self.query_one("#row-cli-remember", Horizontal).display = self.use_auth
         self.query_one("#inp-cli-host", Input).focus()
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         if event.checkbox.id == "chk-cli-auth":
             self.use_auth = bool(event.value)
             self.query_one("#row-cli-token", Horizontal).display = self.use_auth
+            self.query_one("#row-cli-remember", Horizontal).display = self.use_auth
+        elif event.checkbox.id == "chk-cli-remember":
+            self.remember_token = bool(event.value)
+
+    def _run_connect_worker(self, host: str, port_int: int, cli_name: str, raw_tok: str, remember: bool) -> None:
+        err_lbl = self.query_one("#cli-error", Static)
+        if hasattr(self.app, "show_loading"):
+            self.app.show_loading(tr(self.lang, "loading_connecting", host=host, port=port_int))
+
+        def _do_connect() -> tuple[bool, str, dict[str, Any] | None]:
+            return self.monitor.configure_remote_client(
+                host, port_int, self.use_auth, raw_tok, cli_name, remember=remember
+            )
+
+        def _on_done(res: tuple[bool, str, dict[str, Any] | None]) -> None:
+            if hasattr(self.app, "hide_loading"):
+                self.app.hide_loading()
+            if not self.is_mounted:
+                return
+            ok, msg, snap = res
+            if not ok:
+                err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
+                err_lbl.display = True
+                return
+            self.dismiss(("connected", msg, snap))
+
+        self.app.run_worker(lambda: self.app.call_from_thread(_on_done, _do_connect()), thread=True)
 
     def _connect(self) -> None:
         host = self.query_one("#inp-cli-host", Input).value.strip()
@@ -2664,32 +2827,40 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
         port_int = int(port_raw)
         cli_name = self.query_one("#inp-cli-name", Input).value.strip()
         raw_tok = self.query_one("#inp-cli-token", Input).value.strip() if self.use_auth else ""
-        if hasattr(self.app, "show_loading"):
-            self.app.show_loading(tr(self.lang, "loading_connecting", host=host, port=port_int))
+        remember = bool(self.remember_token) if self.use_auth else False
 
-        def _do_connect() -> tuple[bool, str, dict[str, Any] | None]:
-            return self.monitor.configure_remote_client(host, port_int, self.use_auth, raw_tok, cli_name)
+        runtime_mode = "portable"
+        if hasattr(self.monitor, "get_runtime_mode"):
+            try:
+                runtime_mode = str(self.monitor.get_runtime_mode())
+            except Exception:
+                runtime_mode = "portable"
 
-        def _on_done(res: tuple[bool, str, dict[str, Any] | None]) -> None:
-            if hasattr(self.app, "hide_loading"):
-                self.app.hide_loading()
-            if not self.is_mounted:
-                return
-            ok, msg, snap = res
-            if not ok:
-                err_lbl.update(Text(f"{tr(self.lang, 'tag_fail')} {msg}", style=f"bold {THEME_ERR}"))
-                err_lbl.display = True
-                return
-            self.dismiss(("connected", msg, snap))
+        if self.use_auth and remember and runtime_mode == "portable":
+            def _after_warn(confirmed: bool | None) -> None:
+                if confirmed:
+                    self._run_connect_worker(host, port_int, cli_name, raw_tok, True)
 
-        self.app.run_worker(lambda: self.app.call_from_thread(_on_done, _do_connect()), thread=True)
+            self.app.push_screen(PortableTokenWarningModal(self.lang), _after_warn)
+            return
+
+        self._run_connect_worker(host, port_int, cli_name, raw_tok, remember)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
         if bid == "btn-cli-conn":
             self._connect()
+        elif bid == "btn-cli-remember-info":
+            rt_mode = "portable"
+            if hasattr(self.monitor, "get_runtime_mode"):
+                try:
+                    rt_mode = str(self.monitor.get_runtime_mode())
+                except Exception:
+                    rt_mode = "portable"
+            self.app.push_screen(RememberHelpModal(self.lang, rt_mode))
         elif bid == "btn-cli-disc":
-            msg = self.monitor.disconnect_remote_client()
+            port_disc = int(self.cur_port) if str(self.cur_port).isdigit() else 0
+            msg = self.monitor.disconnect_remote_client(self.cur_host, port_disc) if self.cur_host else self.monitor.disconnect_remote_client()
             self.dismiss(("disconnected", msg, None))
         else:
             self.dismiss(None)
@@ -2725,7 +2896,8 @@ class ClientConnectModal(ModalNavMixin[tuple[str, str, dict[str, Any] | None] | 
                 if focused.id == "btn-cli-conn":
                     self._connect()
                 elif focused.id == "btn-cli-disc":
-                    msg = self.monitor.disconnect_remote_client()
+                    port_disc = int(self.cur_port) if str(self.cur_port).isdigit() else 0
+                    msg = self.monitor.disconnect_remote_client(self.cur_host, port_disc) if self.cur_host else self.monitor.disconnect_remote_client()
                     self.dismiss(("disconnected", msg, None))
                 else:
                     self.dismiss(None)
@@ -2741,8 +2913,8 @@ class ViewActionsModal(ModalNavMixin[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-actions"):
-            yield Static(tr(self.lang, "view_actions_title"), classes="modal-title")
-            yield Static(self.label, id="view-act-subtitle", classes="modal-hint")
+            yield Static(tr(self.lang, "view_actions_title"), classes="modal-title", markup=False)
+            yield Static(self.label, id="view-act-subtitle", classes="modal-hint", markup=False)
             with Vertical(classes="action-menu-list"):
                 yield Button(tr(self.lang, "view_btn_select"), id="act-view-sel", classes="action-menu-btn")
                 yield Button(tr(self.lang, "view_btn_remove"), id="act-view-del", classes="action-menu-btn")
@@ -2793,7 +2965,7 @@ class ViewPickerModal(ModalNavMixin[tuple[str, Any] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "view_picker_title"), classes="modal-title")
+            yield Static(tr(self.lang, "view_picker_title"), classes="modal-title", markup=False)
             tbl: DataTable[Any] = DataTable(id="view-table", classes="modal-table", cursor_type="row")
             tbl.add_columns("#", tr(self.lang, "col_name"), tr(self.lang, "col_host"), tr(self.lang, "col_status"))
             local_marker = "● " if self.active_key is None else ""
@@ -2883,8 +3055,8 @@ class ClearConnectionsConfirmModal(ModalNavMixin[bool]):
             else tr(self.lang, "conn_clear_body")
         )
         with Vertical(classes="modal-box modal-narrow"):
-            yield Static(tr(self.lang, "conn_clear_title"), classes="modal-title")
-            yield Static(body, classes="modal-body-text")
+            yield Static(tr(self.lang, "conn_clear_title"), classes="modal-title", markup=False)
+            yield Static(body, classes="modal-body-text", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text(tr(self.lang, "btn_key_yes"), tr(self.lang, "btn_clear")), id="btn-yes", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_cancel")), id="btn-no", classes="modal-btn")
@@ -2930,9 +3102,9 @@ class ConnectionsHistoryModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(tr(self.lang, "conn_hist_title"), id="conn-hist-title", classes="modal-title")
+            yield Static(tr(self.lang, "conn_hist_title"), id="conn-hist-title", classes="modal-title", markup=False)
             yield DataTable(id="conn-hist-table", classes="modal-table", cursor_type="row")
-            yield Static("", id="conn-hist-toast", classes="modal-hint")
+            yield Static("", id="conn-hist-toast", classes="modal-hint", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(_btn_text("[C]", tr(self.lang, "btn_clear")), id="btn-conn-clear", classes="modal-btn btn-danger")
                 yield Button(_btn_text("[Esc]", tr(self.lang, "btn_back")), id="btn-conn-back", classes="modal-btn btn-primary")
@@ -3199,7 +3371,7 @@ class ConnectedClientsModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-wide"):
-            yield Static(tr(self.lang, "clients_title"), classes="modal-title")
+            yield Static(tr(self.lang, "clients_title"), classes="modal-title", markup=False)
             tbl: DataTable[Any] = DataTable(id="clients-table", classes="modal-table", cursor_type="row")
             tbl.add_columns(
                 tr(self.lang, "clients_col_server"),

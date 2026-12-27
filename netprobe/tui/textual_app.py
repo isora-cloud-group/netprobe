@@ -1,4 +1,4 @@
-"""Main Textual application for Netprobe v1.6.0 with full mouse and keyboard support."""
+"""Main Textual application for Netprobe v2.0.0 with full mouse and keyboard support."""
 
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ class HelpModal(ModalNavMixin[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
-            yield Static(tr(self.lang, "help_modal_title"), classes="modal-title")
+            yield Static(tr(self.lang, "help_modal_title"), classes="modal-title", markup=False)
             with VerticalScroll(classes="picker-scroll"):
                 for _act, key_tag, key_name, tip_key in _HOTKEY_DEFS:
                     row = Text(no_wrap=False)
@@ -127,7 +127,7 @@ class HelpModal(ModalNavMixin[None]):
                 x_row.append(f"{tr(self.lang, 'hk_x'):<18} ", style=theme_color("text"))
                 x_row.append(tr(self.lang, "tip_x"), style=theme_color("muted"))
                 yield Static(x_row)
-            yield Static(tr(self.lang, "help_modal_hint"), classes="modal-hint")
+            yield Static(tr(self.lang, "help_modal_hint"), classes="modal-hint", markup=False)
             with Horizontal(classes="modal-btn-bar"):
                 yield Button(
                     NetprobeApp._hotkey_label("[Esc / Enter]", tr(self.lang, "btn_back")),
@@ -922,6 +922,13 @@ class NetprobeApp(App[None]):
         )
         row = Text(no_wrap=True, overflow="ellipsis", justify="center")
         row.append(status_txt, style=theme_color("muted"))
+        fallback_missing = snap.get("iface_fallback_missing") or []
+        if fallback_missing:
+            row.append("  |  ", style=theme_color("border"))
+            row.append(
+                tr(lang, "iface_fallback_badge", ifaces=", ".join(str(x) for x in fallback_missing)),
+                style=f"bold {theme_color('warn')}",
+            )
         self.query_one("#status-toast-row", Static).update(row)
 
     def _build_diag_bar(self) -> Group:
@@ -1057,6 +1064,13 @@ class NetprobeApp(App[None]):
         if snap.get("last_reconnect"):
             kpi_left.append("  |  ", style=theme_color("border"))
             kpi_left.append(tr(lang, "stat_last_outage", summary=snap["last_reconnect"]), style=theme_color("warn"))
+        fallback_missing = snap.get("iface_fallback_missing") or []
+        if fallback_missing:
+            kpi_left.append("  |  ", style=theme_color("border"))
+            kpi_left.append(
+                tr(lang, "iface_fallback_badge", ifaces=", ".join(str(x) for x in fallback_missing)),
+                style=f"bold {theme_color('warn')}",
+            )
 
         live_uptime = float(snap.get("uptime_s", 0.0))
         if self._active_remote_key is not None:
@@ -1323,6 +1337,15 @@ class NetprobeApp(App[None]):
         self.query_one("#diag-bar", Static).update(self._build_diag_bar())
         scroll = self.query_one("#dashboard-scroll", VerticalScroll)
         active_snap = self._active_snap()
+        shown_sec: set[str] = getattr(self, "_shown_sec_warnings", set())
+        self._shown_sec_warnings = shown_sec
+        lang_cur = str(active_snap.get("language", self.monitor.language))
+        mismatch_msgs = {tr("en", "sec_machine_mismatch"), tr("es", "sec_machine_mismatch")}
+        for w in active_snap.get("warnings") or []:
+            ws = str(w)
+            if ws in mismatch_msgs and ws not in shown_sec:
+                shown_sec.add(ws)
+                self._set_toast(tr(lang_cur, "sec_machine_mismatch"), severity="warning")
         if_list = active_snap.get("interfaces") or []
         if self._events_card is None:
             self._events_card = Static(self._build_events_renderable(), id="events-card")

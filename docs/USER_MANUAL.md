@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.9.0`)
+### Network Continuity Probe (`v2.0.0`)
 
 - **Component:** `netprobe` (CLI & Textual TUI Network Continuity Multimeter)
-- **Version:** `1.9.0`
+- **Version:** `2.0.0`
 - **Author:** Sandra Puerto (`Sandra Gabriela Puerto Torres`)
 - **License:** `Apache-2.0` (`© 2026 Sandra Gabriela Puerto Torres`)
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
@@ -33,9 +33,9 @@
 
 ## 2. Step 1: Installation, Updates & Uninstallation
 
-`netprobe` supports **Windows Native MSI (`Netprobe-Setup.msi`)**, **Portable Mode** (`Netprobe-v1.8.x-win64-portable.zip` with `./data/`), and **User-Space CLI Installation** without administrator privileges:
+`netprobe` supports **Windows Native MSI (`Netprobe-Setup.msi`)**, **Portable Mode** (`Netprobe-v2.0.x-win64-portable.zip` with `./data/`), and **User-Space CLI Installation** without administrator privileges:
 
-- **Windows MSI (`Netprobe-Setup.msi`):** Built with WiX Toolset (`packaging/netprobe.wxs`) over the official unmodified Python 3.13 Embeddable runtime (`packaging/netprobe.cmd` uses `PYTHONPATH` without modifying `python3xx._pth`). Lets you choose **Current User** (`%LOCALAPPDATA%\Netprobe`, no admin) or **All Users** (`C:\Program Files\Netprobe`, storing runtime data safely in `%LOCALAPPDATA%\Netprobe\data`), registers `bin\` in `PATH`, and never deletes `data/`.
+- **Windows MSI (`Netprobe-Setup.msi`):** Built with WiX Toolset (`packaging/netprobe.wxs`) over the official unmodified Python 3.13 Embeddable runtime (`packaging/netprobe.cmd` uses `PYTHONPATH` without modifying `python3xx._pth`). Lets you choose **Current User** (`%LOCALAPPDATA%\Netprobe`, no admin) or **All Users** (`C:\Program Files\Netprobe`, storing runtime data safely in `%LOCALAPPDATA%\Netprobe\data`), closes active processes, performs a clean full-purge upgrade (preserving `data/` and `logs/`), registers `bin\` in `PATH`, and supports unattended mass deployment via `AUTOINSTALL_CONFIG` (see [Deployment Guide](DEPLOYMENT.md)).
 - **Windows CLI User-Space:** `%LOCALAPPDATA%\Netprobe` (launcher in `%LOCALAPPDATA%\Netprobe\bin\netprobe.cmd`, registered in `HKCU\Environment` `PATH`).
 - **Linux / macOS:** `~/.local/share/netprobe` (launcher in `~/.local/bin/netprobe`).
 
@@ -49,7 +49,7 @@ pip install -r requirements.txt
 Install or update from CLI (or press **`N`** in the Portable TUI):
 
 ```bash
-python -m netprobe --install          # Stops active processes, backs up prior code to releases/v<old>/
+python -m netprobe --install          # Stops active processes, replaces binaries, preserves data/ and logs/
 python -m netprobe --install-status   # Shows mode, install path, version, PATH status, and data/ path
 python -m netprobe --uninstall        # Removes binaries/.venv and PATH entry (ALWAYS preserves data/ and logs)
 ```
@@ -73,7 +73,8 @@ python -m netprobe --audit
 | `--daemon` | Run headless monitoring daemon (`data/netprobe.pid`, `data/daemon.json`, `data/logs/daemon.log`). |
 | `--attach` / `--attach-alert` | Attach the TUI to a running background daemon (normal or alert-focused). |
 | `--stop-daemon` | Stop the running background daemon and exit. |
-| `--install` / `--uninstall` / `--install-status` | Manage user-space installation (`releases/` backup on update, `data/` preserved on uninstall). |
+| `--autoinstall FILE` / `--overwrite-config` | Apply an unattended `autoinstall.json` seed to `data/config.json` (encrypts tokens; preserves `logs/`). |
+| `--install` / `--uninstall` / `--install-status` | Manage user-space installation (`data/` and `logs/` always preserved). |
 | `--reset` | Reset `data/config.json` to factory defaults (keeps `data/logs/`). |
 | `--audit` / `--decompile DIR` | Read-only AST/bytecode parity audit or source/disassembly export. |
 

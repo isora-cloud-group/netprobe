@@ -6,6 +6,7 @@ import copy
 import csv
 import json
 import os
+import tempfile
 import threading
 from collections import deque
 from datetime import datetime
@@ -76,19 +77,34 @@ def _read_number(
 
 
 def save_config(path: Path, config: dict[str, Any]) -> str | None:
-    """Persist config.json atomically (.tmp + os.replace) and return None on success or an error message."""
-    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    """Persist config.json atomically (mkstemp + 0600 on POSIX + os.replace)."""
+    tmp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        data = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except (AttributeError, OSError):
+                pass
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         os.replace(tmp_path, path)
+        if os.name != "nt":
+            try:
+                if not os.path.islink(path):
+                    os.chmod(path, 0o600)
+            except OSError:
+                pass
         return None
     except OSError as exc:
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return f"Could not save {path.name}: {exc}"
 
 
@@ -228,6 +244,10 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
             base["port"] = port_v
         if isinstance(raw_rem_cli.get("use_auth"), bool):
             base["use_auth"] = raw_rem_cli["use_auth"]
+        if isinstance(raw_rem_cli.get("remember"), bool):
+            base["remember"] = raw_rem_cli["remember"]
+        if isinstance(raw_rem_cli.get("name"), str):
+            base["name"] = raw_rem_cli["name"].strip()
         if isinstance(raw_rem_cli.get("token_enc"), str):
             base["token_enc"] = raw_rem_cli["token_enc"].strip()
 
@@ -300,7 +320,9 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
                 clean_clients.append({
                     "host": h,
                     "port": p,
+                    "name": str(item.get("name", "")).strip(),
                     "use_auth": bool(item.get("use_auth", True)),
+                    "remember": bool(item.get("remember", bool(str(item.get("token_enc", "")).strip()))),
                     "token_enc": str(item.get("token_enc", "")).strip(),
                 })
         cfg["remote_clients"] = clean_clients
@@ -308,7 +330,9 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str]]:
         cfg["remote_clients"] = [{
             "host": cfg["remote_client"]["host"],
             "port": cfg["remote_client"]["port"],
+            "name": str(cfg["remote_client"].get("name", "")).strip(),
             "use_auth": cfg["remote_client"]["use_auth"],
+            "remember": bool(cfg["remote_client"].get("remember", bool(cfg["remote_client"]["token_enc"]))),
             "token_enc": cfg["remote_client"]["token_enc"],
         }]
 
