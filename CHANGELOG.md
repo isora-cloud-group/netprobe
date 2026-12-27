@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [1.9.0] - 2026-12-26
+
+### Added
+- **Unified `backups/v<version>` Upgrade Backups (`packaging/netprobe.wxs`, `netprobe/core/installer.py`):** Both the WiX MSI installer (`BackupPriorEngine` custom action) and the user-space installer (`backup_existing_installation`) now archive the previous engine (`netprobe/`, `runtime/`, `site-packages/`, `bin/`) into `backups/v<old_version>` (with timestamp suffix if already present) before replacing files, while strictly preserving `data/`.
+
+### Removed
+- **Dead Code & Unused Assets Cleanup:** Removed the obsolete `netprobe/tui/compact.py` module, unused legacy `run_rich_tui` (`netprobe/tui/app.py`) and `_style_hotkeys` (`netprobe/tui/theme.py`), unused imports across `daemon.py`, `engine.py`, `textual_app.py`, and `tests/test_textual_tui.py`, and 24 unused `TRANSLATIONS` keys in `netprobe/models.py`.
+
+### Changed
+- **Documentation & Version Alignment:** Updated `CLAUDE.md`, `.cursorrules`, `README.md`, `SECURITY.md`, and `docs/USER_MANUAL.md` to reflect `v1.9.0` and the Textual TUI + background daemon architecture.
+
 ## [1.8.13] - 2026-12-26
 
 ### Added

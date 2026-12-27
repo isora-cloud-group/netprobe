@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--install",
         action="store_true",
-        help="Install or update Netprobe in user space (backs up prior version to releases/)",
+        help="Install or update Netprobe in user space (backs up prior version to backups/)",
     )
     parser.add_argument(
         "--uninstall",

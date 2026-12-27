@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import queue
 import socket
 import threading
 import time
@@ -12,9 +11,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-
-import netprobe as np
 from netprobe.audio import AudioEngine
 from netprobe.core import probes
 from netprobe.core.engine import ContinuityMonitor
@@ -1869,7 +1865,7 @@ def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
     p3, removed = remove_from_path_string(p1, r"C:\Users\me\AppData\Local\Netprobe\bin", sep=";", case_insensitive=True)
     assert removed is True and p3 == raw
 
-    # 2) Install -> backup to releases/v1.4.0 -> timestamped backup -> clean uninstall preserving data/
+    # 2) Install -> backup to backups/v1.4.0 -> timestamped backup -> clean uninstall preserving data/
     src_dir = tmp_path / "downloads" / "netprobe"
     (src_dir / "netprobe").mkdir(parents=True)
     (src_dir / "netprobe" / "__init__.py").write_text("# netprobe", encoding="utf-8")
@@ -1891,12 +1887,12 @@ def test_installer_backup_path_and_clean_uninstall(tmp_path: Path) -> None:
 
     res1 = install_netprobe(source_dir=src_dir, install_dir=inst_dir, home=tmp_path, create_venv=False, modify_path=False)
     assert res1["ok"] is True
-    assert (inst_dir / "releases" / "v1.4.0").is_dir()
+    assert (inst_dir / "backups" / "v1.4.0").is_dir()
     assert (src_dir / "netprobe" / "__init__.py").is_file()  # source copied, not moved
     assert hist_file.read_text(encoding="utf-8") == '{"event":"TEST"}\n'
     assert cfg_file.read_text(encoding="utf-8") == '{"language":"es"}\n'
 
-    # Second replacement with same old version creates timestamped releases/v1.6.0_YYYYMMDD_HHMMSS
+    # Second replacement with same old version creates timestamped backups/v1.6.0_YYYYMMDD_HHMMSS
     fixed_dt = datetime(2026, 12, 26, 10, 30, 0)
     res2 = install_netprobe(
         source_dir=src_dir,
@@ -2416,7 +2412,7 @@ def test_daemon_client_monitor_full_parity_and_security_hardening(tmp_path: Path
     assert (inst_dir / "marker.txt").is_file()
 
     bkp = backup_existing_installation(inst_dir, "../../evil")
-    assert bkp.resolve().parent == (inst_dir / "releases").resolve()
+    assert bkp.resolve().parent == (inst_dir / "backups").resolve()
     assert (bkp / "marker.txt").is_file()
 
     # 3. Live DaemonClientMonitor TUI test: pressing 'r' falls back to 'k' -> ClientConnectModal + set_config normalization

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import os
-import re
 
 from rich.box import Box
-from rich.text import Text
 from textual.theme import Theme
 
 from netprobe.models import (
@@ -257,16 +255,5 @@ def _latency_style(
     if latency_ms >= warn_ms:
         return f"bold {pal['warn']}"
     return pal["text"]
-
-
-def _style_hotkeys(raw: str) -> Text:
-    pal = get_palette()
-    out = Text()
-    for part in re.split(r"(\[[A-Z]\])", raw):
-        if re.fullmatch(r"\[[A-Z]\]", part):
-            out.append(part, style=f"bold {pal['accent']}")
-        else:
-            out.append(part, style=pal["muted"])
-    return out
 
 

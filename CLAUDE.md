@@ -6,7 +6,7 @@
 
 ## Repository Overview
 
-`netprobe` (`Isora Cloud Group`) is a modular Python network continuity monitor (`cli -> tui -> core -> models`) providing parallel TCP/ICMP/DNS/Gateway probes, debounced outage detection, synthesized WAV audio alerts, a Rich App Shell TUI, CSV outage logging, and built-in AST/bytecode static auditing.
+`netprobe` (`Isora Cloud Group`) is a modular Python network continuity monitor (`cli -> tui -> core -> models`) providing parallel TCP/ICMP/DNS/Gateway probes, debounced outage detection, synthesized WAV audio alerts, a Textual TUI & background daemon, CSV outage logging, and built-in AST/bytecode static auditing.
 
 ---
 

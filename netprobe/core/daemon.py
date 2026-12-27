@@ -34,10 +34,7 @@ from netprobe.core.remote import (
     snapshot_to_json_dict,
 )
 from netprobe.models import (
-    CONFIG_FILENAME,
     LOG_DIR,
-    LOG_FILENAME,
-    TargetState,
     VERSION,
     get_base_dir,
     resolve_language,

@@ -11,9 +11,6 @@ import threading
 import time
 from pathlib import Path
 
-from rich.console import Console
-from rich.live import Live
-
 if sys.platform == "win32":
     import msvcrt
 else:
@@ -22,9 +19,7 @@ else:
 
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.models import LANGUAGE_LABELS, UIState, parse_host_port, tr, validate_host, validate_port
-from netprobe.tui.compact import render_compact
 from netprobe.tui.theme import THEME_ACCENT, THEME_ERR, THEME_MUTED, THEME_OK, THEME_WARN
-from netprobe.tui.widgets import build_view, render_shell
 
 TOAST_DURATION_S = 3.0
 
@@ -803,111 +798,5 @@ def run_tui(monitor: ContinuityMonitor, *, attach_alert: bool = False) -> None:
 
     NetprobeApp(monitor, attach_alert=attach_alert).run()
 
-
-def run_rich_tui(monitor: ContinuityMonitor) -> None:
-    """Legacy Rich Live fallback dashboard (kept for diagnostics)."""
-    console = Console()
-    ui = UIState()
-    stop_event = threading.Event()
-    key_queue: queue.Queue[str] = queue.Queue()
-
-    def _monitor_loop() -> None:
-        while not stop_event.is_set():
-            start = time.monotonic()
-            monitor.run_cycle()
-            wait_s = max(0.05, float(monitor.config["interval_s"]) - (time.monotonic() - start))
-            stop_event.wait(wait_s)
-
-    mon_thread = threading.Thread(target=_monitor_loop, daemon=True)
-    key_reader = KeyReader(key_queue, stop_event)
-    monitor.audio.start()
-    mon_thread.start()
-    key_reader.start()
-
-    def _frame() -> object:
-        if ui.mode == "history":
-            p = monitor.logger.path
-            try:
-                if p.exists():
-                    st = p.stat()
-                    cur_stat = (st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0))
-                else:
-                    cur_stat = None
-            except OSError:
-                cur_stat = None
-            if cur_stat != getattr(ui, "history_stat", None):
-                old_len = len(getattr(ui, "history_rows", []))
-                new_rows = monitor.logger.read_history(limit=500)
-                setattr(ui, "history_rows", new_rows)
-                setattr(ui, "history_stat", cur_stat)
-                setattr(ui, "history_path", str(p.resolve()))
-                cur_off = int(getattr(ui, "history_offset", 0))
-                if cur_off > 0:
-                    if len(new_rows) == 0:
-                        setattr(ui, "history_offset", 0)
-                    elif len(new_rows) > old_len:
-                        setattr(ui, "history_offset", cur_off + (len(new_rows) - old_len))
-        snap = monitor.get_snapshot()
-        has_outage = bool(
-            snap.get("internet_status") == "DOWN"
-            or snap.get("dns_alert")
-            or any(
-                s.status == "DOWN"
-                and not (ic.get("internet_status") == "DOWN" and s.mute_when_internet_down)
-                for ic in snap.get("interfaces", [])
-                for s in ic.get("custom_sites", [])
-            )
-        )
-        was_outage = bool(getattr(ui, "_was_outage", False))
-        if has_outage:
-            setattr(ui, "recovery_banner_until", 0.0)
-        elif was_outage and snap.get("visual_mode"):
-            setattr(ui, "recovery_banner_until", time.monotonic() + 3.5)
-        setattr(ui, "_was_outage", has_outage)
-        sz = console.size
-        if sz.width < 70:
-            return render_compact(snap, ui, sz.width, sz.height)
-        return render_shell(
-            build_view(snap, ui, console_size=sz),
-            console_size=sz,
-        )
-
-    try:
-        with Live(
-            _frame(),
-            console=console,
-            refresh_per_second=6,
-            screen=True,
-            vertical_overflow="crop",
-        ) as live:
-            console.clear()
-            prev_mode = ui.mode
-            prev_size = console.size
-            while not stop_event.is_set():
-                try:
-                    key = key_queue.get(timeout=0.15)
-                    if handle_keypress(key, monitor, ui):
-                        stop_event.set()
-                        break
-                except queue.Empty:
-                    pass
-                until = getattr(ui, "message_until", 0.0)
-                if ui.message and until and time.monotonic() >= until:
-                    _set_toast(ui, "")
-                cur_size = console.size
-                if ui.mode != prev_mode or cur_size != prev_size:
-                    console.clear()
-                    prev_mode = ui.mode
-                    prev_size = cur_size
-                    live.update(_frame(), refresh=True)
-                else:
-                    live.update(_frame())
-    except KeyboardInterrupt:
-        pass
-    finally:
-        stop_event.set()
-        mon_thread.join(timeout=2.0)
-        monitor.audio.stop()
-        monitor.logger.record("PROGRAM_STOP", "SYSTEM", "")
 
 

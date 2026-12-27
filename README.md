@@ -1,17 +1,17 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### Modular Network Continuity Multimeter with Windows MSI & Embeddable Runtime, Background Daemon, Client/Server Mode & SecOps Audit (`v1.8.13`)
+### v1.9.0 · Modular Network Continuity Multimeter (Windows & Linux)
 
-[![Umbrella Organization](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
-[![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres%20(SGPT)-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
+[![Umbrella Org](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
+[![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Puerto-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
 [![Implementation](https://img.shields.io/badge/Implementation-Google%20Antigravity%20AI-6366f1?style=for-the-badge&logo=google&logoColor=white)](#7-attribution--license)
 [![Security](https://img.shields.io/badge/Security-Auditable%20--audit%20%7C%20--decompile-10b981?style=for-the-badge)](SECURITY.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE)
 
-> **«The continuity multimeter for your internet.»**
+> **"The continuity multimeter for your internet."**
 >
-> 📖 **[User Manual & Step-by-Step Deployment](docs/USER_MANUAL.md)** · 🔒 **[Security Policy](SECURITY.md)** · 📝 **[Changelog](CHANGELOG.md)**
+> **[User Manual](docs/USER_MANUAL.md)** · **[Security Policy](SECURITY.md)** · **[Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -41,7 +41,7 @@ flowchart LR
 - **Client / Server Remote Monitoring Mode (`[S]`, `[K]`, `[R]`):** Run one or multiple simultaneous interface-bound HTTP/JSON status servers (encrypted Bearer tokens at rest, non-blocking async startup with live `starting` / `active` / `failed` badges, connected clients drilldown, and atomic JSONL `connections_history.jsonl` with dual filtered/global views). In Client mode, assign optional labels (`Office`, `Home`) to remote servers, auto-switch to any failing/down remote (`REMOTE DOWN`), and enforce client-local alarm settings over remote state.
 - **Unified Targets & Draft Alarm Configuration (`[T]`, `[B]`):** Manage all monitored targets (`Service`, `Internet`, and `System DNS`) from a single `Targets` table with contextual `Edit` / `Delete` popovers, and configure `Alarm Mode` (`EVENTS` / `CONTINUITY`), `Sound alert`, and `Visual alert` as a silent draft in `[B] Alarm` with contextual `ⓘ` mode help.
 - **Background Daemon & Localhost IPC (`[G]`, `--daemon`, `--attach`, `--attach-alert`):** Run the headless monitoring backend (`netprobe/core/daemon.py`) without Textual dependencies and attach/detach the TUI over authenticated localhost TCP JSON Lines (`127.0.0.1`, token in `data/daemon.json`, PID in `data/netprobe.pid`, logs in `data/logs/daemon.log`). Closing an attached TUI prompts **Return to background** vs **Stop monitoring and exit**, and outages automatically reopen a maximized terminal window directly without `powershell.exe` startup delays.
-- **User-Space Installer & Centralized `data/` (`[N]`, `--install`, `--uninstall`, `--install-status`):** Run in Portable Mode (`./data/`) or install without admin rights to `%LOCALAPPDATA%\Netprobe` (Windows) / `~/.local/share/netprobe` (Linux/macOS), backing up prior versions to `releases/v<version>/` and preserving `data/` on uninstall.
+- **User-Space Installer & Centralized `data/` (`[N]`, `--install`, `--uninstall`, `--install-status`):** Run in Portable Mode (`./data/`) or install without admin rights to `%LOCALAPPDATA%\Netprobe` (Windows) / `~/.local/share/netprobe` (Linux/macOS), backing up prior versions to `backups/v<version>/` and preserving `data/` on uninstall.
 - **Transparent Background, Adaptive Themes & Visual Alert Banner:** `netprobe-dark` / `netprobe-light` themes adapt to terminal contrast with transparent main surfaces and solid modal popovers. When **Visual Alert** is enabled, outages replace the top logo with a 0.5 s blinking full-width banner in high-contrast black (`#000000`) on bright red (`#ff3b30` for interface/network outages) or bright yellow (`#ffcc00` for service-only outages).
 - **Textual TUI + Mouse & Keyboard Support:** Interactive `NetprobeApp` (`netprobe/tui/textual_app.py` + `netprobe.tcss`) featuring a 3-breakpoint responsive layout (`>= 110`, `70–109`, `< 70` cols), scalable 2-line executive header with live `HH:MM:SS (UTC±HH:MM)` clock, continuous Braille latency charts, native `Checkbox`/`SelectionList` modals, floating `self.notify` toasts (capped at 2), strict 3-row column-major footer with `cell_len`-aligned `ⓘ` tooltips, `ModalNavMixin` (`↑`/`↓`, `←`/`→`, `Home`/`End`, safe focus), and `scroll_x`-preserving live sorting in `[H]`.
 - **Isolated `.venv` Launchers:** `run.ps1`, `run.bat`, and `run.sh` automatically create `.venv/`, install `requirements.txt` when needed, and forward CLI flags without modifying global Python packages.
@@ -50,6 +50,8 @@ flowchart LR
 ---
 
 ## 3. Key Features & Controls
+
+### Controls & Hotkeys
 
 | Key / Flag | Action |
 | :---: | :--- |
@@ -85,7 +87,7 @@ netprobe/
 ├── packaging/             # netprobe.wxs (WiX MSI), netprobe.cmd, netprobe.ico, license.rtf, banner.bmp, dialog.bmp
 ├── netprobe/
 │   ├── core/              # engine.py, probes.py, interfaces.py, logging_csv.py, remote.py, daemon.py, installer.py
-│   ├── tui/               # textual_app.py, modals.py, widgets.py, theme.py, netprobe.tcss, compact.py, app.py
+│   ├── tui/               # textual_app.py, modals.py, widgets.py, theme.py, netprobe.tcss, app.py
 │   ├── audio.py           # 16-bit PCM WAV synthesizer
 │   ├── audit.py           # AST/bytecode parity & decompilation
 │   ├── cli.py             # CLI entry point & flag dispatcher
@@ -95,7 +97,14 @@ netprobe/
 └── requirements.txt       # Synchronized via: uv export --no-hashes --no-dev -o requirements.txt
 ```
 
-- **Windows Native Installer (`.msi`) & Portable ZIP:** Download `Netprobe-Setup.msi` (WiX Toolset, Per-User `%LOCALAPPDATA%\Netprobe` or All-Users `C:\Program Files\Netprobe`, preserving `data/`) or `Netprobe-v1.8.x-win64-portable.zip`, powered by the **official unmodified PSF Python 3.13 Embeddable runtime** (`packaging/netprobe.cmd` injects `PYTHONPATH` without altering `python3xx._pth`).
+### Installation
+
+- **Windows Native Installer (`.msi`) & Portable ZIP:** Download `Netprobe-Setup.msi` (WiX Toolset, Per-User `%LOCALAPPDATA%\Netprobe` or All-Users `C:\Program Files\Netprobe`, backing up prior engine files to `backups/v<version>/` and preserving `data/`) or `Netprobe-v1.9.x-win64-portable.zip`, powered by the **official unmodified PSF Python 3.13 Embeddable runtime** (`packaging/netprobe.cmd` injects `PYTHONPATH` without altering `python3xx._pth`).
+
+> [!NOTE]
+> **Binary Verification:** Verify downloaded release artifacts against their published `.sha256` checksum (`Get-FileHash` / `sha256sum`), review the VirusTotal scan report linked in the release notes, and note that Windows MSI/ZIP artifacts are currently **unsigned**.
+
+### Usage
 
 Recommended (auto-creates an isolated `.venv` and installs dependencies without touching global Python packages):
 
@@ -128,7 +137,7 @@ python -m netprobe
 | `--daemon` | Run the headless monitoring backend daemon without opening the TUI. |
 | `--attach` / `--attach-alert` | Attach the TUI to a running background daemon (normal or alert-focused). |
 | `--stop-daemon` | Stop the running background monitoring daemon and exit. |
-| `--install` | Install or update Netprobe in user space (stops active processes, backs up prior code to `releases/`). |
+| `--install` | Install or update Netprobe in user space (stops active processes, backs up prior code to `backups/`). |
 | `--install-status` / `--status` | Show portable/installed mode, paths, version, and `PATH` status. |
 | `--uninstall` | Uninstall from user space and `PATH` (**preserves `data/` and logs**). |
 | `--reset` | Reset `data/config.json` to factory defaults (keeps `data/logs/`). |
@@ -154,12 +163,14 @@ pytest -v
 python -m netprobe --audit
 ```
 
+Automated checks run via CI/CD on auxiliary branches / Pull Requests and before every release.
+
 ---
 
 ## 7. Attribution & License
 
-- **Author & Architect:** [Sandra Puerto](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
-- **Project Hosting:** [Isora Cloud Group](https://isora.com.co)
-- **AI Engineering:** Google Antigravity AI
-- **Contact & Support:** `contact@isora.com.co` | **Security:** `security@isora.com.co`
-- **License:** [Apache License, Version 2.0](LICENSE) (`© 2026 Sandra Puerto`)
+- **Architecture & Design:** [Sandra Puerto](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
+- **Organization / Hosting:** [Isora Cloud Group](https://isora.com.co) *(grouping brand and project hosting space; not a rights-holding legal entity)*
+- **Implementation Credits:** Google Antigravity AI
+- **Contact & Security:** `contact@isora.com.co` · [Security Policy](SECURITY.md) · [GitHub Issues](https://github.com/isora-cloud-group/netprobe/issues)
+- **Legal Ownership & License:** `© 2026 Sandra Gabriela Puerto Torres | Apache License, Version 2.0` — see [LICENSE](LICENSE).

@@ -20,13 +20,11 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from netprobe.core.engine import ContinuityMonitor
 from netprobe.core.installer import get_install_status
 from netprobe.models import (
-    AUTHOR,
     ISORA_URL,
     LANGUAGE_LABELS,
     LICENSE_ID,
@@ -44,10 +42,7 @@ from netprobe.tui.modals import (
     ConnectedClientsModal,
     CreditsModal,
     DaemonQuitModal,
-    DnsFormModal,
-    GeneratedTokenModal,
     HistoryModal,
-    HostFormModal,
     InstallConfirmModal,
     InstallResultModal,
     InterfacesModal,
@@ -56,7 +51,6 @@ from netprobe.tui.modals import (
     QuickMenuModal,
     ResetConfirmModal,
     RunModeModal,
-    ServerConfigModal,
     ServerManagerModal,
     StopServersConfirmModal,
     TargetsModal,

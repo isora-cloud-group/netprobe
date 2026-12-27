@@ -29,6 +29,7 @@ _IGNORE_NAMES = {
     ".pytest_cache",
     "logs",
     "data",
+    "backups",
     "releases",
     "build",
     "dist",
@@ -413,17 +414,17 @@ def backup_existing_installation(
     *,
     now_fn: Callable[[], datetime] = datetime.now,
 ) -> Path:
-    """Move only previous program/binary/venv files to releases/v{old}, preserving data/, logs/, config.json."""
-    releases_root = install_dir / "releases"
-    releases_root.mkdir(parents=True, exist_ok=True)
+    """Move only previous program/binary/venv files to backups/v{old}, preserving data/, logs/, config.json."""
+    backups_root = install_dir / "backups"
+    backups_root.mkdir(parents=True, exist_ok=True)
     safe_ver = re.sub(r"[^A-Za-z0-9._-]", "_", old_version or "unknown").strip("._") or "unknown"
     tag = f"v{safe_ver}"
-    backup_dir = releases_root / tag
+    backup_dir = backups_root / tag
     if backup_dir.exists():
-        backup_dir = releases_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
+        backup_dir = backups_root / f"{tag}_{now_fn().strftime('%Y%m%d_%H%M%S')}"
     backup_dir.mkdir(parents=True, exist_ok=True)
 
-    preserve = {"data", "releases"}
+    preserve = {"data", "backups", "releases"}
     for child in list(install_dir.iterdir()):
         if child.name in preserve:
             continue
@@ -640,7 +641,7 @@ def install_netprobe(
     modify_path: bool = True,
     now_fn: Callable[[], datetime] = datetime.now,
 ) -> dict[str, Any]:
-    """Copy Netprobe to user-space install_dir, backing up any prior install to releases/v{old}."""
+    """Copy Netprobe to user-space install_dir, backing up any prior install to backups/v{old}."""
     src = (source_dir or get_base_dir()).resolve()
     inst = (install_dir or get_user_install_dir(home=home)).resolve()
     if src == inst:
@@ -709,7 +710,7 @@ def uninstall_netprobe(
         except OSError:
             pass
 
-    preserve = {"data", "releases"}
+    preserve = {"data", "backups", "releases"}
     if inst.exists():
         for child in list(inst.iterdir()):
             if child.name in preserve:

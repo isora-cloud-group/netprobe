@@ -29,6 +29,7 @@
     <WixVariable Id="WixUIDialogBmp" Value="dialog.bmp" />
     <ui:WixUI Id="WixUI_Advanced" />
 
+    <StandardDirectory Id="System64Folder" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="APPLICATIONFOLDER" Name="Netprobe">
         <Component Id="NetprobeIconComponent" Guid="8E41A7B0-5D3C-4B61-9A2E-3F1D8C7A6B41">
@@ -82,6 +83,16 @@
         </Component>
       </Directory>
     </StandardDirectory>
+
+    <CustomAction Id="BackupPriorEngine"
+                  Directory="System64Folder"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;$d='[APPLICATIONFOLDER]'; $m=Join-Path $d 'netprobe\models.py'; $vf=Join-Path $d '.netprobe_version'; if (Test-Path $m) { $v='unknown'; if (Test-Path $vf) { $v=(Get-Content -Raw $vf -ErrorAction SilentlyContinue).Trim() }; if (-not $v -or $v -eq 'unknown') { $c=Get-Content -Raw $m -ErrorAction SilentlyContinue; if ($c -match 'VERSION\s*=\s*&quot;([^&quot;]+)&quot;') { $v=$matches[1] } }; $b=Join-Path $d ('backups\v'+$v); if (Test-Path $b) { $b=Join-Path $d ('backups\v'+$v+'_'+(Get-Date -Format 'yyyyMMdd_HHmmss')) }; New-Item -ItemType Directory -Force -Path $b | Out-Null; foreach ($f in @('netprobe','runtime','site-packages','bin')) { $s=Join-Path $d $f; if (Test-Path $s) { Copy-Item -Path $s -Destination (Join-Path $b $f) -Recurse -Force -ErrorAction SilentlyContinue } } }&quot;"
+                  Execute="immediate"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="BackupPriorEngine" Before="RemoveExistingProducts" Condition="NOT REMOVE=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="Netprobe" Level="1">
       <Files Include="$(var.StagingDir)\**" Directory="APPLICATIONFOLDER" />

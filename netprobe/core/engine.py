@@ -31,7 +31,6 @@ from netprobe.models import (
     DEFAULT_CONFIG,
     EVENT_PRIORITY,
     FLASH_DURATION_S,
-    LATENCY_WARN_MS,
     SUPPORTED_LANGUAGES,
     CheckResult,
     InterfaceContext,

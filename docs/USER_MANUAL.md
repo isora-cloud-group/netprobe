@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v1.8.13`)
+### Network Continuity Probe (`v1.9.0`)
 
 - **Component:** `netprobe` (CLI & Textual TUI Network Continuity Multimeter)
-- **Version:** `1.8.13`
+- **Version:** `1.9.0`
 - **Author:** Sandra Puerto (`Sandra Gabriela Puerto Torres`)
 - **License:** `Apache-2.0` (`© 2026 Sandra Gabriela Puerto Torres`)
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
