@@ -1,4 +1,4 @@
-# Netprobe · Enterprise & Unattended Deployment Guide (`v2.0.2`)
+# Netprobe · Enterprise & Unattended Deployment Guide (`v2.0.3`)
 
 This guide covers silent installation, mass deployment (GPO, Intune, SCCM, Ansible, PowerShell), `PATH` registration, and `autoinstall.json` provisioning (local or UNC network share) for **`Netprobe-Setup.msi`**.
 
