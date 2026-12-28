@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [2.0.1] - 2026-12-27
+
+### Added
+- **Interactive TUI Demo GIF (`assets/netprobe-demo.gif`):** Added a `1280×720` (`15.0 s`) animated walkthrough showing live Braille latency charts, `[I]` Interface Selector, visual outage alerts, and recovery, embedded in `README.md`.
+
+### Changed
+- **Version Metadata (`2.0.1`):** Updated package and documentation version references (`pyproject.toml`, `netprobe/models.py`, `README.md`, `SECURITY.md`, `docs/USER_MANUAL.md`, `docs/DEPLOYMENT.md`).
+- **Global TUI Footer Standardization (`netprobe/tui/textual_app.py`, `netprobe/tui/widgets.py`):** Simplified the persistent application footer across all views and modals to `Isora Cloud Group (ICG) | Website` (`https://isora.com.co`), removing personal attribution, `©`, `Apache-2.0`, and `LinkedIn` from the bottom bar.
+- **Credits View Structure (`netprobe/tui/modals.py`, `netprobe/tui/widgets.py`):** Reorganized `CreditsModal` into `Organización` (`Isora Cloud Group`, `"A problemas concretos, soluciones directas."`, `Website`) and `Fundadora` (`Sandra Gabriela Puerto Torres`, `LinkedIn | Website`) blocks, preserving runtime mode (`Installed`/`Portable`), install path, `PATH` status, and action buttons (`[X] Reset`, `Uninstall`, `[Esc / Enter] Back`) while removing `Apache-2.0` from the modal view.
+- **Roadmap & Documentation Audit (`README.md`, `docs/USER_MANUAL.md`, `docs/DEPLOYMENT.md`):** Added `Estado del Proyecto y Roadmap` (`v2.0.1` stable, `v2.1.0` Linux packages/Prometheus/Webhooks/Winget, `v2.2.0`/`v3.0.0` multi-user RBAC & SignPath Foundation) and verified dependency consistency across `pyproject.toml`, `uv.lock`, and `requirements.txt`.
+
 ## [2.0.0] - 2026-12-27
 
 ### Breaking Changes

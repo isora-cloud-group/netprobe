@@ -1,8 +1,8 @@
 # User Manual & Step-by-Step Deployment — netprobe
-### Network Continuity Probe (`v2.0.0`)
+### Network Continuity Probe (`v2.0.1`)
 
 - **Component:** `netprobe` (CLI & Textual TUI Network Continuity Multimeter)
-- **Version:** `2.0.0`
+- **Version:** `2.0.1`
 - **Author:** Sandra Puerto (`Sandra Gabriela Puerto Torres`)
 - **License:** `Apache-2.0` (`© 2026 Sandra Gabriela Puerto Torres`)
 - **Author & Architect:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group
@@ -124,7 +124,7 @@ python -m netprobe
 - Press **`H`** to open the live-updating **Event History** (`data/logs/outages.csv`, preserving horizontal scroll `scroll_x` on live refresh) with **`[O]`** to open in the OS default editor and **`[C]`** to archive to `data/logs/outages_<start>_a_<end>.csv`.
 - Press **`P`** to toggle **VPN active?** (`Direct` vs `VPN` thresholds) and **`X`** (or `--reset`) to reset `data/config.json` while preserving `data/logs/`.
 - Press **`G`** to switch to **Background Daemon Mode** (`netprobe/core/daemon.py`). When closing an attached TUI (`Q`), choose **Return to background** (keeps monitoring active) or **Stop monitoring and exit**. If an outage occurs while detached, Netprobe automatically reopens a maximized terminal window (`--attach-alert`) directly without `powershell.exe` startup delays.
-- Press **`M`** to mute **Sound alert**, **`V`** to toggle the **Visual Alert** (which replaces the top logo during outages with a 0.5 s blinking full-width banner: red `#ff3b30` for interface/network outages, yellow `#ffcc00` for service-only outages, with `#000000` black text), **`L`** to switch `EN`/`ES`, **`C`** for credits/uninstall, **`N`** to install in Portable Mode, **`F1`/`?`** for help, and **`Q`** to quit.
+- Press **`M`** to mute **Sound alert**, **`V`** to toggle the **Visual Alert** (which replaces the top logo during outages with a 0.5 s blinking full-width banner: red `#ff3b30` for interface/network outages, yellow `#ffcc00` for service-only outages, with `#000000` black text), **`L`** to switch `EN`/`ES`, **`C`** for the Organization (`Isora Cloud Group`) & Founder (`Sandra Gabriela Puerto Torres`) credits modal (including runtime mode `Installed`/`Portable`, install path, `PATH` status, `[X]` reset, and uninstall), **`N`** to install in Portable Mode, **`F1`/`?`** for help, and **`Q`** to quit. The persistent bottom footer displays `Isora Cloud Group (ICG) | Website`.
 - **Transparent Background & Adaptive Theme:** Main dashboard surfaces adapt automatically to dark or light terminals (`netprobe-dark` / `netprobe-light`) while keeping modals and popovers solid for high contrast.
 
 ---

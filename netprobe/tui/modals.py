@@ -853,36 +853,51 @@ class CreditsModal(ModalNavMixin[str | None]):
 
     def compose(self) -> ComposeResult:
         title = tr(self.lang, "modal_credits_title")
-        arch_lbl = tr(self.lang, "modal_credits_arch")
-        impl_lbl = tr(self.lang, "modal_credits_impl")
         is_installed = bool(self.install_status and self.install_status.get("mode") == "installed")
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title", markup=False)
             with VerticalScroll(classes="modal-body"):
-                yield Static(f"{arch_lbl}: {AUTHOR}", classes="credits-line", markup=False)
-                yield Static(f"{impl_lbl}: Google Antigravity", classes="credits-muted", markup=False)
-                org_link = Text(justify="center", no_wrap=True)
-                org_link.append(ORGANIZATION, style=f"link {ISORA_URL} {THEME_ACCENT}")
-                yield Static(org_link, classes="credits-line", markup=False)
-                links = Text(justify="center", no_wrap=True)
-                links.append("Website", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
-                links.append("  |  ", style=THEME_MUTED)
-                links.append("LinkedIn", style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}")
-                yield Static(links, classes="credits-line", markup=False)
-                yield Static(f"© 2026 {AUTHOR} | {LICENSE_ID}", classes="credits-muted", markup=False)
-                if is_installed and self.install_status is not None:
+                org_title = Text("Organización", style=f"bold {THEME_ACCENT}", justify="center")
+                yield Static(org_title, classes="credits-line", markup=False)
+                yield Static(ORGANIZATION, classes="credits-line", markup=False)
+                yield Static('"A problemas concretos, soluciones directas."', classes="credits-muted", markup=False)
+                org_links = Text(justify="center", no_wrap=True)
+                org_links.append("Website", style=f"link {ISORA_URL} {THEME_ACCENT}")
+                yield Static(org_links, classes="credits-line", markup=False)
+
+                yield Static("", classes="credits-muted", markup=False)
+
+                founder_title = Text("Fundadora", style=f"bold {THEME_ACCENT}", justify="center")
+                yield Static(founder_title, classes="credits-line", markup=False)
+                yield Static(AUTHOR, classes="credits-line", markup=False)
+                founder_links = Text(justify="center", no_wrap=True)
+                founder_links.append("LinkedIn", style=f"link https://www.linkedin.com/in/sandra-puerto {THEME_ACCENT}")
+                founder_links.append("  |  ", style=THEME_MUTED)
+                founder_links.append("Website", style=f"link https://sandrapuerto.com {THEME_ACCENT}")
+                yield Static(founder_links, classes="credits-line", markup=False)
+
+                if self.install_status is not None:
                     path_st = tr(
                         self.lang,
                         "path_registered" if self.install_status.get("path_registered") else "path_not_registered",
                     )
                     inst_dir = str(self.install_status.get("install_dir") or "").strip()
-                    yield Static(
-                        tr(self.lang, "credits_install_info", path=inst_dir, path_st=path_st)
-                        if inst_dir
-                        else f"{tr(self.lang, 'inst_mode_installed')} · PATH: {path_st}",
-                        classes="credits-muted",
-                        markup=False,
-                    )
+                    if is_installed:
+                        info_txt = (
+                            tr(self.lang, "credits_install_info", path=inst_dir, path_st=path_st)
+                            if inst_dir
+                            else f"Modo: Instalado · PATH: {path_st}"
+                        )
+                    else:
+                        mode_word = "Portable"
+                        mode_lbl = "Modo" if self.lang == "es" else "Mode"
+                        info_txt = (
+                            f"{mode_lbl}: {mode_word} · {inst_dir} · PATH: {path_st}"
+                            if inst_dir
+                            else f"{mode_lbl}: {mode_word} · PATH: {path_st}"
+                        )
+                    yield Static("", classes="credits-muted", markup=False)
+                    yield Static(info_txt, classes="credits-muted", markup=False)
             if is_installed and (self.app.size.width or 80) < 68:
                 with Vertical(classes="modal-footer-dock"):
                     with Horizontal(classes="modal-btn-bar modal-btn-row-top"):

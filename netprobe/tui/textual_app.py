@@ -74,9 +74,6 @@ _BRAILLE_DOTS: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] = (
     (0x08, 0x10, 0x20, 0x80),
 )
 
-_URL_WEB = "https://sandrapuerto.com"
-_URL_LINKEDIN = "https://www.linkedin.com/in/sandra-puerto"
-
 _HOTKEY_DEFS: tuple[tuple[str, str, str, str], ...] = (
     ("t", "[T]", "hk_t", "tip_t"),
     ("b", "[B]", "hk_b", "tip_b"),
@@ -337,7 +334,7 @@ class NetprobeApp(App[None]):
             yield Static("", id="compact-header")
             yield VerticalScroll(id="compact-body")
             with Vertical(id="compact-footer"):
-                yield Static("© 2026 Sandra Puerto", id="compact-author")
+                yield Static(self._footer_renderable(lang, self.size.width), id="compact-author")
                 with Horizontal(id="compact-btn-row"):
                     yield Button(
                         self._hotkey_label("[?]", tr(lang, "cmp_menu")),
@@ -395,23 +392,9 @@ class NetprobeApp(App[None]):
 
     def _footer_renderable(self, lang: str, width: int) -> Text:
         footer_line = Text(justify="center", no_wrap=True, overflow="ellipsis")
-        if width >= 88:
-            footer_line.append("© 2026 Sandra Puerto", style=theme_color("muted"))
-            footer_line.append(" · ", style=theme_color("muted"))
-            footer_line.append(ORGANIZATION, style=f"{theme_color('accent')} link {ISORA_URL}")
-            footer_line.append(f" · {LICENSE_ID}", style=theme_color("muted"))
-            footer_line.append("  |  ", style=theme_color("border"))
-            footer_line.append("Website", style=f"{theme_color('accent')} link {_URL_WEB}")
-            footer_line.append(" · ", style=theme_color("muted"))
-            footer_line.append("LinkedIn", style=f"{theme_color('accent')} link {_URL_LINKEDIN}")
-        elif width >= 50:
-            footer_line.append("© 2026 Sandra Puerto", style=theme_color("muted"))
-            footer_line.append("  |  ", style=theme_color("border"))
-            footer_line.append("Website", style=f"{theme_color("accent")} link {_URL_WEB}")
-            footer_line.append(" · ", style=theme_color("muted"))
-            footer_line.append("LinkedIn", style=f"{theme_color("accent")} link {_URL_LINKEDIN}")
-        else:
-            footer_line.append("© 2026 Sandra Puerto", style=theme_color("muted"))
+        footer_line.append("Isora Cloud Group (ICG)", style=theme_color("muted"))
+        footer_line.append(" | ", style=theme_color("border"))
+        footer_line.append("Website", style=f"{theme_color('accent')} link {ISORA_URL}")
         return footer_line
 
     def on_mount(self) -> None:
