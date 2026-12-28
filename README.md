@@ -4,7 +4,7 @@
 ### v2.0.4 · Modular Network Continuity Multimeter (Windows & Linux)
 
 [![Umbrella Org](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
-[![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Puerto-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
+[![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Gabriela%20Puerto%20Torres-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
 [![Implementation](https://img.shields.io/badge/Implementation-Google%20Antigravity%20AI-6366f1?style=for-the-badge&logo=google&logoColor=white)](#7-attribution--license)
 [![Security](https://img.shields.io/badge/Security-Auditable%20--audit%20%7C%20--decompile-10b981?style=for-the-badge)](SECURITY.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE)
@@ -175,7 +175,7 @@ Automated checks run via CI/CD on auxiliary branches / Pull Requests and before 
 
 ## 7. Attribution & License
 
-- **Architecture & Design:** [Sandra Puerto](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
+- **Architecture & Design:** [Sandra Gabriela Puerto Torres](https://sandrapuerto.com) · [LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto)
 - **Organization / Hosting:** [Isora Cloud Group](https://isora.com.co) *(grouping brand and project hosting space; not a rights-holding legal entity)*
 - **Implementation Credits:** Google Antigravity AI
 - **Contact & Security:** `contact@isora.com.co` · [Security Policy](SECURITY.md) · [GitHub Issues](https://github.com/isora-cloud-group/netprobe/issues)
