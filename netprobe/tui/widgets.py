@@ -363,12 +363,18 @@ class _LatencyChart:
 
 def _build_credits_view(lang: str) -> Group:
     """Render the organization and founder credits view with OSC-8 hyperlinks."""
+    is_es = lang == "es"
     credits_lines = Text(justify="center")
-    credits_lines.append("Organización\n", style=f"bold {THEME_ACCENT}")
+    credits_lines.append("Organización\n" if is_es else "Organization\n", style=f"bold {THEME_ACCENT}")
     credits_lines.append(f"{ORGANIZATION}\n", style=THEME_TEXT)
-    credits_lines.append('"A problemas concretos, soluciones directas."\n', style=THEME_MUTED)
+    credits_lines.append(
+        '"A problemas concretos, soluciones directas."\n'
+        if is_es
+        else '"Direct solutions to concrete problems."\n',
+        style=THEME_MUTED,
+    )
     credits_lines.append("Website\n\n", style=f"{THEME_ACCENT} link {ISORA_URL}")
-    credits_lines.append("Fundadora\n", style=f"bold {THEME_ACCENT}")
+    credits_lines.append("Fundadora\n" if is_es else "Founder\n", style=f"bold {THEME_ACCENT}")
     credits_lines.append("Sandra Gabriela Puerto Torres\n", style=THEME_TEXT)
     credits_lines.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
     credits_lines.append("  |  ", style=THEME_MUTED)
