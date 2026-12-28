@@ -4,7 +4,7 @@ This document tracks the current release status and planned milestones for **Net
 
 ---
 
-## Current Status (`v2.0.3` — Stable)
+## Current Status (`v2.0.4` — Stable)
 
 - **Branch / Release:** Stable release in visual polish and documentation closure.
 - **Core Capabilities:**

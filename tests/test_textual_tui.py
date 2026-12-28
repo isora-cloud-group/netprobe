@@ -3227,7 +3227,7 @@ def test_v1_8_packaging_files_and_workflow_structure() -> None:
     assert wxs.is_file()
     wxs_txt = wxs.read_text(encoding="utf-8")
     assert 'Name="Netprobe"' in wxs_txt
-    assert 'Manufacturer="Sandra Puerto"' in wxs_txt
+    assert 'Manufacturer="Isora Cloud Group"' in wxs_txt
     assert 'Scope="perUserOrMachine"' in wxs_txt
     assert 'Id="WixUI_Advanced"' in wxs_txt
     assert 'Id="WixUILicenseRtf" Value="license.rtf"' in wxs_txt

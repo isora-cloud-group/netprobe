@@ -101,15 +101,19 @@ try {
     $ZipHash = (Get-FileHash -Algorithm SHA256 $DistZip).Hash.ToLowerInvariant()
     "$ZipHash  Netprobe-v$Version-win64-portable.zip" | Out-File -Encoding ascii "$DistZip.sha256" -NoNewline
 
-    # Overwrite cleanly in releases/ (single output Netprobe-Setup.msi, no historical copies)
+    # Move final artifacts to releases/ and purge temporary dist/staging files
     $ReleaseMsi = Join-Path $ReleasesDir "Netprobe-Setup.msi"
     Copy-Item -Force $DistMsi $ReleaseMsi
     Copy-Item -Force "$DistMsi.sha256" "$ReleaseMsi.sha256"
 
     Write-Host "=== 6. Output summary ==="
-    Get-Item $ReleaseMsi, $DistMsi | Select-Object FullName, Length, LastWriteTime
+    Get-Item $ReleaseMsi | Select-Object FullName, Length, LastWriteTime
     Write-Host "MSI_SHA256=$MsiHash"
     Write-Host "ZIP_SHA256=$ZipHash"
 } finally {
+    foreach ($tmp in @("build", "dist", "staging")) {
+        $p = Join-Path $Root $tmp
+        if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+    }
     Pop-Location
 }

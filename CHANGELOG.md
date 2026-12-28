@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [2.0.4] - 2026-12-28
+
+### Changed
+- **Installer & Metadata Publisher (`Isora Cloud Group`):** Updated `Manufacturer="Isora Cloud Group"`, Windows registry key `Software\IsoraCloudGroup\Netprobe` (preserving backward-compatible detection in `netprobe/core/installer.py`), `packaging/license.rtf` publisher line, `pyproject.toml` authors, and `docs/USER_MANUAL.md` header to `Isora Cloud Group`, keeping personal attribution exclusively in Credits, Copyright notices, and License files.
+- **Destructive-Only MSI Maintenance Posture (`packaging/netprobe.wxs`):** Added `ARPNOMODIFY="1"`, `ARPNOREPAIR="1"`, and `ARPNOREMOVE="1"` to disable/hide Change, Repair, and Remove actions in Windows Apps & Features and the MSI maintenance wizard.
+- **Clean Local Build Script (`packaging/build_msi.ps1`):** Automatically purges temporary `build/`, `dist/`, and `staging/` folders in `finally`, leaving only the final `releases/Netprobe-Setup.msi` and `.sha256`.
+- **Version Metadata (`2.0.4`):** Updated package and documentation version references (`pyproject.toml`, `netprobe/models.py`, `README.md`, `ROADMAP.md`, `SECURITY.md`, `docs/USER_MANUAL.md`, `docs/DEPLOYMENT.md`).
+
 ## [2.0.3] - 2026-12-28
 
 ### Fixed
