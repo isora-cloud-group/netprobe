@@ -765,21 +765,41 @@ def test_textual_credits_modal_links_and_default_focus_on_back(tmp_path: Path) -
             assert modal.focused is not None and modal.focused.id == "btn-close"
 
             rendered = "\n".join(str(w.content) for w in modal.query(".credits-line, .credits-muted"))
-            assert "Website  |  LinkedIn" in rendered
-            assert "https://sandrapuerto.com" not in rendered
-            assert "© 2026 Sandra Gabriela Puerto Torres | Apache-2.0" in rendered
+            assert "Organización" in rendered
             assert "Isora Cloud Group" in rendered
+            assert '"A problemas concretos, soluciones directas."' in rendered
+            assert "Fundadora" in rendered
+            assert "Sandra Gabriela Puerto Torres" in rendered
+            assert "LinkedIn  |  Website" in rendered
+            assert "Apache-2.0" not in rendered
+            assert "https://sandrapuerto.com" not in rendered
             org_links = [
                 w.content for w in modal.query(".credits-line")
                 if hasattr(w.content, "spans") and any("https://isora.com.co" in str(sp.style) for sp in w.content.spans)
             ]
             assert len(org_links) == 1
+            founder_links = [
+                w.content for w in modal.query(".credits-line")
+                if hasattr(w.content, "spans")
+                and any("https://www.linkedin.com/in/sandra-puerto" in str(sp.style) for sp in w.content.spans)
+                and any("https://sandrapuerto.com" in str(sp.style) for sp in w.content.spans)
+            ]
+            assert len(founder_links) == 1
 
             footer_txt = app._footer_renderable("es", 120)
-            assert "© 2026 Sandra Puerto" in footer_txt.plain
+            assert footer_txt.plain == "Isora Cloud Group (ICG) | Website"
+            assert "Sandra Puerto" not in footer_txt.plain
             assert "Sandra Gabriela Puerto Torres" not in footer_txt.plain
+            assert "©" not in footer_txt.plain
+            assert "Apache-2.0" not in footer_txt.plain
+            assert "LinkedIn" not in footer_txt.plain
             assert any("https://isora.com.co" in str(sp.style) for sp in footer_txt.spans)
-            assert any("https://sandrapuerto.com" in str(sp.style) for sp in footer_txt.spans)
+            assert not any("https://sandrapuerto.com" in str(sp.style) for sp in footer_txt.spans)
+
+            compact_footer_txt = app.query_one("#compact-author").content
+            assert hasattr(compact_footer_txt, "plain")
+            assert compact_footer_txt.plain == "Isora Cloud Group (ICG) | Website"
+            assert any("https://isora.com.co" in str(sp.style) for sp in compact_footer_txt.spans)
 
             # Enter closes without resetting
             await pilot.press("enter")

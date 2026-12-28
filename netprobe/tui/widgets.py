@@ -362,16 +362,17 @@ class _LatencyChart:
 
 
 def _build_credits_view(lang: str) -> Group:
-    """Render the 4-line authorship, attribution, and OSC-8 hyperlink credits view."""
+    """Render the organization and founder credits view with OSC-8 hyperlinks."""
     credits_lines = Text(justify="center")
-    credits_lines.append("Arquitectura y Diseño: ", style=THEME_MUTED)
+    credits_lines.append("Organización\n", style=f"bold {THEME_ACCENT}")
+    credits_lines.append(f"{ORGANIZATION}\n", style=THEME_TEXT)
+    credits_lines.append('"A problemas concretos, soluciones directas."\n', style=THEME_MUTED)
+    credits_lines.append("Website\n\n", style=f"{THEME_ACCENT} link {ISORA_URL}")
+    credits_lines.append("Fundadora\n", style=f"bold {THEME_ACCENT}")
     credits_lines.append("Sandra Gabriela Puerto Torres\n", style=THEME_TEXT)
-    credits_lines.append("Implementado con: ", style=THEME_MUTED)
-    credits_lines.append("Google Antigravity\n", style=THEME_TEXT)
-    credits_lines.append("sandrapuerto.com", style=f"{THEME_ACCENT} link {_URL_WEB}")
-    credits_lines.append("  ·  ", style=THEME_MUTED)
-    credits_lines.append("linkedin.com/in/sandra-puerto\n", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
-    credits_lines.append("© 2026 Sandra Gabriela Puerto Torres  ·  Licencia Apache-2.0", style=THEME_MUTED)
+    credits_lines.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
+    credits_lines.append("  |  ", style=THEME_MUTED)
+    credits_lines.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
 
     title = "Créditos" if lang == "es" else "Credits"
     reset_hint = f"[X] {tr(lang, 'reset_label')}  ·  "
@@ -1004,22 +1005,9 @@ def render_shell(
         header_table.add_row(Group(title_line, subtitle_line))
 
     footer_line = Text(justify="center", no_wrap=True, overflow="ellipsis")
-    if width >= 88:
-        footer_line.append("© 2026 Sandra Puerto · ", style=THEME_MUTED)
-        footer_line.append(ORGANIZATION, style=f"{THEME_ACCENT} link {ISORA_URL}")
-        footer_line.append(" · Apache-2.0", style=THEME_MUTED)
-        footer_line.append("  |  ", style=THEME_BORDER)
-        footer_line.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
-        footer_line.append(" · ", style=THEME_MUTED)
-        footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
-    elif width >= 50:
-        footer_line.append("© 2026 Sandra Puerto", style=THEME_MUTED)
-        footer_line.append("  |  ", style=THEME_BORDER)
-        footer_line.append("Website", style=f"{THEME_ACCENT} link {_URL_WEB}")
-        footer_line.append(" · ", style=THEME_MUTED)
-        footer_line.append("LinkedIn", style=f"{THEME_ACCENT} link {_URL_LINKEDIN}")
-    else:
-        footer_line.append("© 2026 Sandra Puerto", style=THEME_MUTED)
+    footer_line.append("Isora Cloud Group (ICG)", style=THEME_MUTED)
+    footer_line.append(" | ", style=THEME_BORDER)
+    footer_line.append("Website", style=f"{THEME_ACCENT} link {ISORA_URL}")
 
     if flash_alert in ("DOWN", "RECOVERY"):
         is_down = flash_alert == "DOWN"
