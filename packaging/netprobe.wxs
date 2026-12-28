@@ -184,7 +184,7 @@
                   Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="PurgePriorInstall" Before="RemoveExistingProducts" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="PurgePriorInstall" Before="RemoveExistingProducts" Condition="NOT Installed AND NOT REMOVE=&quot;ALL&quot;" />
       <Custom Action="ApplyAutoinstall" After="InstallFiles" Condition="AUTOINSTALL_CONFIG AND OVERWRITE_CONFIG &lt;&gt; &quot;1&quot; AND NOT REMOVE=&quot;ALL&quot;" />
       <Custom Action="ApplyAutoinstallOverwrite" After="InstallFiles" Condition="AUTOINSTALL_CONFIG AND OVERWRITE_CONFIG = &quot;1&quot; AND NOT REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>
