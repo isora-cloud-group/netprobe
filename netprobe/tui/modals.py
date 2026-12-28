@@ -857,17 +857,25 @@ class CreditsModal(ModalNavMixin[str | None]):
         with Vertical(classes="modal-box modal-narrow"):
             yield Static(title, classes="modal-title", markup=False)
             with VerticalScroll(classes="modal-body"):
-                org_title = Text("Organización", style=f"bold {THEME_ACCENT}", justify="center")
+                is_es = self.lang == "es"
+                org_heading = "Organización" if is_es else "Organization"
+                org_slogan = (
+                    '"A problemas concretos, soluciones directas."'
+                    if is_es
+                    else '"Direct solutions to concrete problems."'
+                )
+                founder_heading = "Fundadora" if is_es else "Founder"
+                org_title = Text(org_heading, style=f"bold {THEME_ACCENT}", justify="center")
                 yield Static(org_title, classes="credits-line", markup=False)
                 yield Static(ORGANIZATION, classes="credits-line", markup=False)
-                yield Static('"A problemas concretos, soluciones directas."', classes="credits-muted", markup=False)
+                yield Static(org_slogan, classes="credits-muted", markup=False)
                 org_links = Text(justify="center", no_wrap=True)
                 org_links.append("Website", style=f"link {ISORA_URL} {THEME_ACCENT}")
                 yield Static(org_links, classes="credits-line", markup=False)
 
                 yield Static("", classes="credits-muted", markup=False)
 
-                founder_title = Text("Fundadora", style=f"bold {THEME_ACCENT}", justify="center")
+                founder_title = Text(founder_heading, style=f"bold {THEME_ACCENT}", justify="center")
                 yield Static(founder_title, classes="credits-line", markup=False)
                 yield Static(AUTHOR, classes="credits-line", markup=False)
                 founder_links = Text(justify="center", no_wrap=True)
@@ -883,18 +891,18 @@ class CreditsModal(ModalNavMixin[str | None]):
                     )
                     inst_dir = str(self.install_status.get("install_dir") or "").strip()
                     if is_installed:
+                        mode_lbl = "Modo: Instalado" if is_es else "Mode: Installed"
                         info_txt = (
                             tr(self.lang, "credits_install_info", path=inst_dir, path_st=path_st)
                             if inst_dir
-                            else f"Modo: Instalado · PATH: {path_st}"
+                            else f"{mode_lbl} · PATH: {path_st}"
                         )
                     else:
-                        mode_word = "Portable"
-                        mode_lbl = "Modo" if self.lang == "es" else "Mode"
+                        mode_lbl = "Modo: Portable" if is_es else "Mode: Portable"
                         info_txt = (
-                            f"{mode_lbl}: {mode_word} · {inst_dir} · PATH: {path_st}"
+                            f"{mode_lbl} · {inst_dir} · PATH: {path_st}"
                             if inst_dir
-                            else f"{mode_lbl}: {mode_word} · PATH: {path_st}"
+                            else f"{mode_lbl} · PATH: {path_st}"
                         )
                     yield Static("", classes="credits-muted", markup=False)
                     yield Static(info_txt, classes="credits-muted", markup=False)

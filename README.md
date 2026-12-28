@@ -1,7 +1,7 @@
 <div align="center">
 
 # netprobe · Network Continuity Probe
-### v2.0.1 · Modular Network Continuity Multimeter (Windows & Linux)
+### v2.0.2 · Modular Network Continuity Multimeter (Windows & Linux)
 
 [![Umbrella Org](https://img.shields.io/badge/Umbrella%20Org-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge&logo=cloud&logoColor=white)](https://isora.com.co)
 [![Architect & Designer](https://img.shields.io/badge/Architect%20%26%20Designer-Sandra%20Puerto-f59e0b?style=for-the-badge&logo=shield&logoColor=white)](https://www.linkedin.com/in/sandra-puerto/)
@@ -11,7 +11,7 @@
 
 > **"The continuity multimeter for your internet."**
 >
-> **[User Manual](docs/USER_MANUAL.md)** · **[Deployment Guide](docs/DEPLOYMENT.md)** · **[Security Policy](SECURITY.md)** · **[Changelog](CHANGELOG.md)**
+> **[User Manual](docs/USER_MANUAL.md)** · **[Deployment Guide](docs/DEPLOYMENT.md)** · **[Security Policy](SECURITY.md)** · **[Changelog](CHANGELOG.md)** · **[Roadmap](ROADMAP.md)**
 
 <br/>
 
@@ -170,22 +170,6 @@ python -m netprobe --audit
 ```
 
 Automated checks run via CI/CD on auxiliary branches / Pull Requests and before every release.
-
----
-
-## Estado del Proyecto y Roadmap
-
-- **Estado actual (`v2.0.1`):** Rama estable en fase de cierre visual y documentación (arquitectura cifrada `HKDF-SHA256` + `AES-256-GCM`, bóveda multiplataforma, MSI WiX desatendido con `AUTOINSTALL_CONFIG` y TUI unificada a pantalla completa).
-- **`v2.1.0` (Menor — Planificado):**
-  - Distribuibles nativos para GNU/Linux (`.deb`, `.rpm`, `.tar.gz` y unidad `systemd` `netprobe.service`).
-  - Endpoint `GET /metrics` (Prometheus/Grafana) con `metrics_tokens` hasheados, TLS opcional, `allow_cidrs` y plantilla `grafana-dashboard.json`, junto con `GET /healthz`.
-  - `interval_s` configurable por objetivo y modo *snooze* / ventana de mantenimiento temporal.
-  - Alertas por Webhook en segundo plano y detección de actualizaciones (`check_updates` / `--check-update`, solo aviso informativo sin auto-actualización silenciosa).
-  - Publicación oficial del paquete en **Winget**.
-- **`v2.2.0` / `v3.0.0` (Multiusuario RBAC — Planificado):**
-  - Rutas REST separadas en el mismo puerto HTTP (`/`, `/api/status`, `/api/alarms`, `/api/targets`, `/api/config`).
-  - Control de acceso por roles (`viewer` / `operator` / `admin`) con `single_session`, `rate_limit` y `allowed_cidrs` configurables por perfil, y aislamiento estricto frente a `/metrics`.
-  - Auditoría de acciones en JSONL, límites globales de conexión (`max_concurrent_connections`) y solicitud posterior de certificado gratuito de firma en **SignPath Foundation**.
 
 ---
 

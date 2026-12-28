@@ -19,7 +19,7 @@ env:
 
 jobs:
   ci-test:
-    name: Despliegue en rama auxiliar
+    name: Auxiliary Branch CI
     runs-on: windows-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -56,7 +56,7 @@ jobs:
         run: uv run --with pytest pytest -v
 
   build-and-release:
-    name: Despliegue en rama principal
+    name: Main Branch Release
     needs: ci-test
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
