@@ -8,7 +8,7 @@
   <?endif ?>
 
   <Package Name="Netprobe"
-           Manufacturer="Sandra Puerto"
+           Manufacturer="Isora Cloud Group"
            Version="$(var.AppVersion)"
            ProductCode="*"
            UpgradeCode="6F7D8B2A-9C3E-4A51-8E2D-1F4A9C7B5E30"
@@ -16,7 +16,7 @@
            Language="1033">
 
     <SummaryInformation Description="Netprobe Network Continuity Probe"
-                        Manufacturer="Sandra Puerto"
+                        Manufacturer="Isora Cloud Group"
                         Comments="Copyright (C) 2026 Sandra Gabriela Puerto Torres" />
 
     <!-- AllowDowngrades="yes" covers lower, same, and higher versions cleanly in WiX -->
@@ -34,6 +34,9 @@
     <Property Id="ARPPRODUCTICON" Value="NetprobeIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://isora.com.co" />
     <Property Id="ARPHELPLINK" Value="https://github.com/isora-cloud-group/netprobe" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPNOREMOVE" Value="1" />
     <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
 
     <!-- Public sysadmin / unattended deployment properties (standardized) -->
@@ -65,7 +68,7 @@
                    Guid="*"
                    Condition="ADD_PATH = &quot;1&quot; AND ALLUSERS &lt;&gt; 1">
           <RegistryValue Root="HKCU"
-                         Key="Software\SandraPuerto\Netprobe"
+                         Key="Software\IsoraCloudGroup\Netprobe"
                          Name="PathUserRegistered"
                          Type="integer"
                          Value="1"
@@ -84,7 +87,7 @@
                    Guid="*"
                    Condition="ADD_PATH = &quot;1&quot; AND ALLUSERS = 1">
           <RegistryValue Root="HKLM"
-                         Key="Software\SandraPuerto\Netprobe"
+                         Key="Software\IsoraCloudGroup\Netprobe"
                          Name="PathMachineRegistered"
                          Type="integer"
                          Value="1"
@@ -113,13 +116,13 @@
                     Icon="NetprobeIcon.ico" />
           <RemoveFolder Id="RemoveNetprobeStartMenuFolder" On="uninstall" />
           <RegistryValue Root="HKMU"
-                         Key="Software\SandraPuerto\Netprobe"
+                         Key="Software\IsoraCloudGroup\Netprobe"
                          Name="installed"
                          Type="integer"
                          Value="1"
                          KeyPath="yes" />
           <RegistryValue Root="HKMU"
-                         Key="Software\SandraPuerto\Netprobe"
+                         Key="Software\IsoraCloudGroup\Netprobe"
                          Name="InstallLocation"
                          Type="string"
                          Value="[APPLICATIONFOLDER]" />
@@ -138,7 +141,7 @@
                   WorkingDirectory="APPLICATIONFOLDER"
                   Icon="NetprobeIcon.ico" />
         <RegistryValue Root="HKMU"
-                       Key="Software\SandraPuerto\Netprobe"
+                       Key="Software\IsoraCloudGroup\Netprobe"
                        Name="desktop_shortcut"
                        Type="integer"
                        Value="1"

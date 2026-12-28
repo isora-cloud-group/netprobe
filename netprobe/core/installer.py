@@ -106,13 +106,14 @@ def _win_msi_install_dirs() -> list[Path]:
         import winreg  # type: ignore[import-not-found]
 
         for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-            try:
-                with winreg.OpenKey(hive, r"Software\SandraPuerto\Netprobe") as k:
-                    val, _ = winreg.QueryValueEx(k, "InstallLocation")
-                    if isinstance(val, str):
-                        _add(val)
-            except OSError:
-                pass
+            for reg_subkey in (r"Software\IsoraCloudGroup\Netprobe", r"Software\SandraPuerto\Netprobe"):
+                try:
+                    with winreg.OpenKey(hive, reg_subkey) as k:
+                        val, _ = winreg.QueryValueEx(k, "InstallLocation")
+                        if isinstance(val, str):
+                            _add(val)
+                except OSError:
+                    pass
             try:
                 with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Uninstall") as uk:
                     idx = 0
